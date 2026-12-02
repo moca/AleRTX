@@ -1,0 +1,7 @@
+# Copy to sandbox.auto.tfvars (gitignored) and fill in your sandbox's values: the same as
+# smoke/local.env. These are the placeholders the Terraform tests run with.
+account                  = "111122223333"
+project_role_arn         = "arn:aws:iam::111122223333:role/ExampleProjectRole"
+permissions_boundary_arn = "arn:aws:iam::111122223333:policy/ExampleBoundary"
+iam_path                 = "/example/"
+project_tag              = "example-alertx"

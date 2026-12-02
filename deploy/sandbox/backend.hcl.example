@@ -1,0 +1,7 @@
+# Copy to backend.hcl (gitignored), fill in your sandbox's values, and run
+#   terraform init -backend-config=backend.hcl
+bucket = "example-alertx-tfstate-111122223333"
+region = "us-east-2"
+assume_role = {
+  role_arn = "arn:aws:iam::111122223333:role/ExampleProjectRole"
+}

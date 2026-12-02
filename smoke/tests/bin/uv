@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $1 == run && $2 == --project && $4 == python ]]
+exec python "$(dirname "$0")/driver.py" "${@:5}"

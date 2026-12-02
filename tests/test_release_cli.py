@@ -1,0 +1,582 @@
+"""``alertx release`` and ``alertx status``, end to end on the emulator through the settings
+Lambda's live alias, as ``tests/test_request_cli.py`` runs ``alertx request``."""
+
+from __future__ import annotations
+
+import json
+import time
+import uuid
+from datetime import timedelta
+from typing import Any
+
+import boto3
+import pytest
+from click.testing import CliRunner, Result
+from harness import World
+from test_release import RELEASE_CYCLE, TRAINING
+from test_request_cli import SettingsLambda, alertx, settings_lambda  # noqa: F401  (the fixture)
+
+from alertx import settings
+from alertx.cli import main
+from alertx.engine import RELEASE_CLEANUP_SECONDS
+from alertx.store import DynamoStateStore
+from alertx.timing import CALL_SECONDS, RETURN_SECONDS
+
+
+def holding(world: World) -> str:
+    """Add the hold Request ``training`` and run the Cycle that holds it: its reservation."""
+    added = alertx("request", "add", "--name", "training", "--mode", "hold", "--candidate", "g4dn.xlarge:1:us-east-1")
+    assert added.exit_code == 0, added.output
+    before = {r["CapacityReservationId"] for r in world.reservations()}
+    world.run_cycle()
+    [reservation] = {r["CapacityReservationId"] for r in world.reservations()} - before
+    return str(reservation)
+
+
+def release(*args: str, answer: str | None = None) -> Result:
+    return CliRunner().invoke(main, ["release", *args], input=answer)
+
+
+def states(world: World) -> dict[str, str]:
+    return {r["CapacityReservationId"]: r["State"] for r in world.reservations()}
+
+
+def test_release_shows_the_hold_warns_and_cancels_it_on_yes(world: World, settings_lambda: SettingsLambda) -> None:
+    reservation = holding(world)
+
+    released = release("training", answer="yes\n")
+
+    assert released.exit_code == 0, released.output
+    assert "Request:      training (Request id 1)\n" in released.output
+    assert f"Reservation:  {reservation}\n" in released.output
+    assert "Capacity:     g4dn.xlarge × 1, us-east-1, use1-az1\n" in released.output
+    assert "Hold end:     open-ended\n" in released.output
+    assert "In use:       no instances (0 of 1)\n" in released.output
+    assert (
+        f"Cancelling {reservation} ends the reservation now. Instances running in it keep running as "
+        "On-Demand and are billed at On-Demand rates.\n"
+    ) in released.output
+    assert "Are you really sure you want to release? Only 'yes' will be accepted: yes\n" in released.output
+    assert f"Released {reservation}: Hold ended (AWS reports it cancelled). The Hold ended email is on its way.\n" in released.output
+    assert states(world) == {reservation: "cancelled"}
+
+
+@pytest.mark.parametrize("typed", ["y", "YES", "yes ", ""])
+def test_anything_but_exactly_yes_cancels_the_release(world: World, settings_lambda: SettingsLambda, typed: str) -> None:
+    reservation = holding(world)
+
+    refused = release("training", answer=f"{typed}\n")
+
+    assert refused.exit_code == 1, refused.output
+    assert refused.output.endswith("Release cancelled. Nothing changed.\n")
+    assert states(world) == {reservation: "active"}
+
+
+def test_end_of_input_at_the_prompt_cancels_the_release(world: World, settings_lambda: SettingsLambda) -> None:
+    reservation = holding(world)
+
+    closed = release("training", answer="")  # stdin closed before any answer
+
+    assert closed.exit_code == 1, closed.output
+    assert closed.output.endswith("Release cancelled. Nothing changed.\n"), closed.output
+    assert states(world) == {reservation: "active"}
+
+
+@pytest.mark.parametrize("read", [
+    ["expired"] * 8,  # from the preview on, and throughout the release
+    ["active"] * 4 + ["expired"],  # active until the check that follows the Cancel
+], ids=["expired-throughout", "expired-at-verification"])
+def test_a_hold_aws_reports_expired_is_said_to_have_expired(
+    world: World, settings_lambda: SettingsLambda, read: list[str]
+) -> None:
+    reservation = holding(world)
+    world.faults.report_state("DescribeReservationState", read, cycles=[RELEASE_CYCLE])
+    settings_lambda.answer = in_release_cycle(world)
+
+    released = release("training", "--yes")
+
+    assert released.exit_code == 0, released.output
+    assert released.output.endswith(
+        f"Released {reservation}: Hold ended (AWS reports it expired). The Hold ended email is on its way.\n"
+    ), released.output
+
+
+def test_a_hold_aws_reports_failed_is_said_to_have_failed(world: World, settings_lambda: SettingsLambda) -> None:
+    reservation = holding(world)
+    world.alerts()
+    world.faults.report_state("DescribeReservationState", ["failed"] * 8, cycles=[RELEASE_CYCLE])
+    settings_lambda.answer = in_release_cycle(world)
+
+    released = release("training", "--yes")
+
+    assert released.exit_code == 0, released.output
+    assert released.output.endswith(
+        f"Released {reservation}: Hold ended (AWS reports it failed). The Hold ended email is on its way.\n"
+    ), released.output
+    [ended] = world.alerts()
+    assert ended.kind == "hold_ended" and "AWS reports it failed" in ended.message, ended.message
+
+
+def test_yes_skips_the_prompt(world: World, settings_lambda: SettingsLambda) -> None:
+    reservation = holding(world)
+
+    released = release("training", "--yes")
+
+    assert released.exit_code == 0, released.output
+    assert "Are you really sure" not in released.output
+    assert states(world) == {reservation: "cancelled"}
+
+
+def test_a_second_release_says_nothing_to_release(world: World, settings_lambda: SettingsLambda) -> None:
+    holding(world)
+    assert release("training", "--yes").exit_code == 0
+
+    again = release("training", "--yes")
+
+    assert again.exit_code == 0, again.output
+    assert again.output == (
+        "Nothing to release: no Request named training, current or removed, has a Hold. "
+        "To release a reservation by its ID: alertx release --reservation cr-…\n"
+    )
+
+
+def test_two_generations_holding_are_listed_and_need_the_reservation(world: World, settings_lambda: SettingsLambda) -> None:
+    first = holding(world)
+    assert alertx("request", "rm", "training", "--yes").exit_code == 0
+    later = holding_again(world)
+
+    ambiguous = release("training", "--yes")
+
+    assert ambiguous.exit_code == 2, ambiguous.output
+    assert f"{later}  training (Request id 3)" in ambiguous.output
+    assert f"{first}  earlier training (removed, Request id 1)" in ambiguous.output
+    assert "choose one with --reservation" in ambiguous.output
+    assert states(world) == {first: "active", later: "active"}
+
+    chosen = release("training", "--reservation", first, "--yes")
+
+    assert chosen.exit_code == 0, chosen.output
+    assert "Request:      earlier training (removed, Request id 1)\n" in chosen.output
+    assert states(world) == {first: "cancelled", later: "active"}
+
+
+def test_a_second_hold_inside_the_prompt_refuses_the_release(world: World, settings_lambda: SettingsLambda) -> None:
+    first = holding(world)
+    late: list[str] = []
+
+    def hold_again_after_the_preview(event: dict[str, Any], context: Any) -> dict[str, Any]:
+        answer = settings.handler(event, context)
+        if event["op"] == "release" and event.get("preview") and not late:  # while the prompt waits
+            assert settings.handler(lambda_event("rm", name="training", based_on=1), None)["ok"]
+            assert settings.handler(lambda_event("add", request=TRAINING, confirm_version=2), None)["ok"]
+            world.run_cycle()
+            late.extend(set(states(world)) - {first})
+        return answer
+
+    settings_lambda.answer = hold_again_after_the_preview
+
+    refused = release("training", answer="yes\n")
+
+    assert refused.exit_code == 2, refused.output
+    assert f"Reservation:  {first}\n" in refused.output
+    assert "The Holds of training changed since you confirmed:" in refused.output
+    assert f"{late[0]}  training (Request id 3)" in refused.output
+    assert f"{first}  earlier training (removed, Request id 1)" in refused.output
+    assert "Nothing was released" in refused.output
+    assert states(world) == {first: "active", late[0]: "active"}
+
+
+class Invocation:
+    """A Lambda context with ``remaining_s`` of the invocation left from its creation, on a
+    monotonic clock the test can move on."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, remaining_s: float) -> None:
+        self.real = time.monotonic
+        self.skipped = 0.0
+        self.ends = self.real() + remaining_s
+        monkeypatch.setattr(time, "monotonic", lambda: self.real() + self.skipped)
+
+    def get_remaining_time_in_millis(self) -> int:
+        return int((self.ends - time.monotonic()) * 1000)
+
+    def move_to(self, remaining_s: float) -> None:
+        """Move the clock on until only ``remaining_s`` of the invocation is left."""
+        self.skipped += max(0.0, self.get_remaining_time_in_millis() / 1000 - remaining_s)
+
+
+def test_a_budget_that_runs_out_after_the_cancel_hands_the_release_to_the_next_cycle(
+    world: World, settings_lambda: SettingsLambda, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reservation = holding(world)
+    world.alerts()
+    cancels: list[str] = []
+    invocations: list[Invocation] = []
+
+    def in_an_invocation(event: dict[str, Any], _: Any) -> dict[str, Any]:
+        invocations.append(Invocation(monkeypatch, 30.0))
+        world.faults.cycle = RELEASE_CYCLE
+        try:
+            return settings.handler(event, invocations[-1], now=world.now)
+        finally:
+            world.faults.cycle = None
+
+    def cancelled(params: dict[str, Any], **_: Any) -> None:
+        cancels.append(params["CapacityReservationId"])
+
+    def out_of_work_budget(_: dict[str, Any]) -> None:
+        # Only the time kept for ending the Lease is left, once the Cancel returns.
+        invocations[-1].move_to(RETURN_SECONDS + RELEASE_CLEANUP_SECONDS)
+
+    settings_lambda.answer = in_an_invocation
+    boto3.DEFAULT_SESSION.events.register("provide-client-params.ec2.CancelCapacityReservation", cancelled)
+    world.faults.edit_response("CancelCapacityReservation", out_of_work_budget, cycles=[RELEASE_CYCLE])
+
+    started = release("training", "--yes")
+
+    assert started.exit_code == 0, started.output
+    assert started.output.endswith("Release started; the next Cycle verifies it and emails you.\n")
+    assert world.alerts() == []
+    world.run_cycle()  # at the release's time, within the Lease it took
+    [ended] = world.alerts()
+    assert ended.kind == "hold_ended" and "you released it with alertx release" in ended.message
+    assert states(world) == {reservation: "cancelled"}
+    assert cancels == [reservation]
+
+
+NEARLY_EXHAUSTED = RETURN_SECONDS + RELEASE_CLEANUP_SECONDS + CALL_SECONDS - 0.5
+"""What is left of an invocation that can't start another call and still end a Lease."""
+
+
+@pytest.mark.parametrize("after", [None, "GetItem", "Query", "BatchGetItem"],
+                         ids=["at-start", "after-document-read", "after-index-page", "after-candidate-reads"])
+def test_time_that_runs_out_while_looking_up_the_hold_stops_before_any_claim(
+    world: World, settings_lambda: SettingsLambda, monkeypatch: pytest.MonkeyPatch, after: str | None
+) -> None:
+    reservation = holding(world)
+    writes: list[str] = []
+    late: list[str] = []  # the calls started once the time had run out
+    invocations: list[tuple[Invocation, bool]] = []
+
+    def in_an_invocation(event: dict[str, Any], _: Any) -> dict[str, Any]:
+        commit = event.get("preview") is not True
+        invocations.append((Invocation(monkeypatch, NEARLY_EXHAUSTED if commit and after is None else 30.0), commit))
+        world.faults.cycle = RELEASE_CYCLE
+        try:
+            return settings.handler(event, invocations[-1][0], now=world.now)
+        finally:
+            world.faults.cycle = None
+
+    def written(params: dict[str, Any], **_: Any) -> None:
+        writes.append(params["TableName"])
+
+    def out_of_time(_: dict[str, Any]) -> None:
+        invocation, commit = invocations[-1]
+        if commit:
+            invocation.move_to(NEARLY_EXHAUSTED)
+
+    def started(model: Any, **_: Any) -> None:
+        invocation, commit = invocations[-1] if invocations else (None, False)
+        if commit and invocation is not None and invocation.get_remaining_time_in_millis() <= NEARLY_EXHAUSTED * 1000:
+            late.append(model.name)
+
+    settings_lambda.answer = in_an_invocation
+    for operation in ("UpdateItem", "PutItem"):
+        boto3.DEFAULT_SESSION.events.register(f"provide-client-params.dynamodb.{operation}", written)
+    boto3.DEFAULT_SESSION.events.register("before-call", started)
+    if after is not None:
+        world.faults.edit_response(after, out_of_time, cycles=[RELEASE_CYCLE])
+
+    stopped = release("training", "--yes")
+
+    assert stopped.exit_code == 1, stopped.output
+    assert ("Release not started: time ran out while looking up the Hold; nothing was cancelled. "
+            "Try again.") in stopped.output, stopped.output
+    assert writes == []  # no claim
+    assert late == []
+    assert states(world) == {reservation: "active"}
+
+
+def test_the_preview_shows_the_count_aws_reports_or_labels_the_saved_one(
+    world: World, settings_lambda: SettingsLambda
+) -> None:
+    reservation = holding(world)
+    boto3.client("ec2").modify_capacity_reservation(CapacityReservationId=reservation, InstanceCount=2)
+
+    grown = release("training", answer="no\n")
+
+    assert "Capacity:     g4dn.xlarge × 2, us-east-1, use1-az1\n" in grown.output
+    assert "In use:       no instances (0 of 2)\n" in grown.output
+
+    world.faults.error("DescribeReservationState", "InternalError", cycles=[RELEASE_CYCLE])
+    settings_lambda.answer = in_release_cycle(world)
+
+    unread = release("training", answer="no\n")
+
+    assert "Capacity:     g4dn.xlarge × 1 (as saved: AWS couldn't be read), us-east-1, use1-az1\n" in unread.output
+    assert states(world) == {reservation: "active"}
+
+
+def as_first_answered(answer: Any) -> Any:
+    """``answer``, with each Hold as a settings Lambda of an earlier round answered it: the
+    saved count, and no ``count_observed``."""
+
+    def earlier(event: dict[str, Any], context: Any) -> dict[str, Any]:
+        response: dict[str, Any] = answer(event, context)
+        for hold in response.get("holds", []):
+            del hold["count_observed"]
+            hold["instance_count"] = 1  # as saved
+        return response
+
+    return earlier
+
+
+@pytest.mark.parametrize("command", [("release", "training"), ("status",)], ids=["release", "status"])
+def test_an_earlier_lambdas_holds_show_the_count_aws_reports_or_label_the_saved_one(
+    world: World, settings_lambda: SettingsLambda, command: tuple[str, ...]
+) -> None:
+    reservation = holding(world)
+    boto3.client("ec2").modify_capacity_reservation(CapacityReservationId=reservation, InstanceCount=2)
+    settings_lambda.answer = as_first_answered(in_release_cycle(world))
+
+    grown = CliRunner().invoke(main, list(command), input="no\n")
+
+    assert "g4dn.xlarge × 2, us-east-1, use1-az1" in grown.output, grown.output
+
+    world.faults.error("DescribeReservationState", "InternalError", cycles=[RELEASE_CYCLE])
+
+    unread = CliRunner().invoke(main, list(command), input="no\n")
+
+    assert "g4dn.xlarge × 1 (as saved: AWS couldn't be read), us-east-1, use1-az1" in unread.output, unread.output
+    assert states(world) == {reservation: "active"}
+
+
+def test_a_release_while_a_cycle_has_the_request_says_so(world: World, settings_lambda: SettingsLambda) -> None:
+    reservation = holding(world)
+
+    def during_a_cycle(event: dict[str, Any], context: Any) -> dict[str, Any]:
+        if event["op"] == "release" and not event.get("preview"):
+            cycle = DynamoStateStore(boto3.client("dynamodb"), world.table_name)
+            key = "training~1/g4dn.xlarge@us-east-1"
+            cycle.load(key)
+            assert cycle.claim(key, world.now, world.now + timedelta(minutes=2), None)
+        return settings.handler(event, context, now=world.now)
+
+    settings_lambda.answer = during_a_cycle
+
+    busy = release("training", "--yes")
+
+    assert busy.exit_code == 1, busy.output
+    assert (
+        "failed: a Cycle is working on Request training right now, so nothing was done: run the command again in a minute\n"
+    ) in busy.output
+    assert states(world) == {reservation: "active"}
+
+
+def test_a_hold_aws_doesnt_report_is_not_cancelled_and_says_so(world: World, settings_lambda: SettingsLambda) -> None:
+    reservation = holding(world)
+    world.faults.report_state("DescribeReservationState", [None] * 3, cycles=[RELEASE_CYCLE])
+    settings_lambda.answer = in_release_cycle(world)
+
+    unseen = release("training", "--yes")
+
+    assert unseen.exit_code == 2, unseen.output
+    assert (f"AWS doesn't report {reservation} now, so nothing was cancelled. "
+            "If it's gone, the next Cycles end the Hold and email you.") in unseen.output
+    assert states(world) == {reservation: "active"}
+
+
+def test_ls_without_a_status_op_warns_and_still_lists(world: World, settings_lambda: SettingsLambda) -> None:
+    assert alertx("request", "add", "--name", "inference", "--candidate", "g5.xlarge:1:us-east-1").exit_code == 0
+
+    def before_status(event: dict[str, Any], context: Any) -> dict[str, Any]:  # deployed before status was
+        if event["op"] == "status":
+            return {"api": 1, "ok": False, "error": "unknown op 'status'"}
+        return settings.handler(event, context)
+
+    settings_lambda.answer = before_status
+
+    listed = alertx("request", "ls")
+
+    assert listed.exit_code == 0, listed.output
+    assert "WARNING: what each Request is doing now is unknown: " in listed.output
+    assert "unknown op 'status'" in listed.output
+    [row] = [line for line in listed.output.splitlines() if "inference" in line]
+    assert "now:" not in row
+
+
+def in_release_cycle(world: World, context: Any = None) -> Any:
+    """The settings Lambda's handler, invoked with ``context`` at the World's time, with the
+    faults scripted for ``RELEASE_CYCLE``."""
+
+    def answer(event: dict[str, Any], _: Any) -> dict[str, Any]:
+        world.faults.cycle = RELEASE_CYCLE
+        try:
+            return settings.handler(event, context() if callable(context) else context, now=world.now)
+        finally:
+            world.faults.cycle = None
+
+    return answer
+
+
+def lambda_event(op: str, **fields: Any) -> dict[str, Any]:
+    return {"api": 1, "op": op, "op_id": str(uuid.uuid4()), **fields}
+
+
+def holding_again(world: World) -> str:
+    """Add ``training`` again beside its earlier Hold, and hold it: the new reservation."""
+    added = alertx("request", "add", "--name", "training", "--mode", "hold", "--candidate", "g4dn.xlarge:1:us-east-1",
+                   "--yes")
+    assert added.exit_code == 0, added.output
+    before = set(states(world))
+    world.run_cycle()
+    [reservation] = set(states(world)) - before
+    return reservation
+
+
+def test_status_with_no_requests(world: World, settings_lambda: SettingsLambda) -> None:
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert "Probe every 5 min" in shown.output
+    assert "No Requests. Add one with: alertx request add\n" in shown.output
+    assert "No Holds.\n" in shown.output
+    assert "No pending work.\n" in shown.output
+
+
+def test_status_shows_generations_and_holds_and_json_prints_the_structure(world: World, settings_lambda: SettingsLambda) -> None:
+    first = holding(world)
+    assert alertx("request", "rm", "training", "--yes").exit_code == 0
+    later = holding_again(world)
+
+    shown = alertx("status")
+    raw = alertx("status", "--json")
+
+    assert shown.exit_code == 0, shown.output
+    assert f"training (hold, Request id 3): holding {later} open-ended\n" in shown.output
+    assert "earlier training (removed, Request id 1)\n" in shown.output
+    assert f"{first}  earlier training (removed, Request id 1): g4dn.xlarge × 1, us-east-1, use1-az1" in shown.output
+    assert [h["reservation"] for h in json.loads(raw.output)["holds"]] == [later, first]
+
+
+def test_status_says_a_hold_that_ended_was_found_available_and_when(world: World, settings_lambda: SettingsLambda) -> None:
+    probed = world.now
+    holding(world)
+    assert release("training", "--yes").exit_code == 0
+
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert f"    1. training/g4dn.xlarge@us-east-1: available at {probed.isoformat()}\n" in shown.output
+    assert f", last Probe {probed.isoformat()}\n" in shown.output
+
+
+def test_status_of_a_probe_saved_before_its_time_was_says_time_unknown(world: World, settings_lambda: SettingsLambda) -> None:
+    assert alertx("request", "add", "--name", "inference", "--candidate", "g5.xlarge:1:us-east-1").exit_code == 0
+    world.run_cycle()
+    boto3.client("dynamodb").update_item(  # as an earlier version saved it: the outcome alone
+        TableName=world.table_name, Key={"pk": {"S": "request#inference~1/g5.xlarge@us-east-1"}},
+        UpdateExpression="REMOVE probed_at, last_probe",
+    )
+
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert "    1. inference/g5.xlarge@us-east-1: available (time unknown)\n" in shown.output
+    assert ", last Probe time unknown\n" in shown.output
+
+
+def test_status_of_a_probe_whose_result_was_not_kept_says_result_unknown(world: World, settings_lambda: SettingsLambda) -> None:
+    probed = world.now
+    holding(world)
+    assert release("training", "--yes").exit_code == 0
+    boto3.client("dynamodb").update_item(  # as an earlier version left a Hold that ended: its time alone
+        TableName=world.table_name, Key={"pk": {"S": "request#training~1/g4dn.xlarge@us-east-1"}},
+        UpdateExpression="REMOVE last_probe",
+    )
+
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert f"    1. training/g4dn.xlarge@us-east-1: last Probe at {probed.isoformat()}: result unknown\n" in shown.output
+
+
+def test_an_unreadable_document_is_said_and_no_request_is_called_removed(world: World, settings_lambda: SettingsLambda) -> None:
+    reservation = holding(world)
+    world.config_version = 1
+    world.write_document({"requests": []}, schema=99)
+
+    shown = alertx("status")
+    previewed = release("training", answer="no\n")
+
+    assert shown.exit_code == 0, shown.output
+    assert "Requests document unavailable: whether each Request is current or removed is unknown.\n" in shown.output
+    assert "  training (Request id 1; current or removed: unknown): unknown: Requests document unavailable\n" in shown.output
+    assert f"{reservation}  training (Request id 1; current or removed: unknown): " in shown.output
+    assert "removed)" not in shown.output and "Add one with" not in shown.output
+    assert previewed.output.startswith(
+        "Requests document unavailable: whether each Request is current or removed is unknown.\n"
+        "Request:      training (Request id 1; current or removed: unknown)\n"
+    ), previewed.output
+    assert states(world) == {reservation: "active"}
+
+
+UNREAD = "Requests document unavailable: whether each Request is current or removed is unknown.\n"
+
+
+def test_a_lost_document_read_is_said_before_no_hold_or_several(world: World, settings_lambda: SettingsLambda) -> None:
+    holding(world)
+    assert alertx("request", "rm", "training", "--yes").exit_code == 0
+    holding_again(world)
+    config_table = world.config_table_name
+    world.faults.reply_lost("GetItem", cycles=[RELEASE_CYCLE], when=lambda p: p["TableName"] == config_table)
+    settings_lambda.answer = in_release_cycle(world)
+
+    none = release("inference", answer="no\n")
+    several = release("training", answer="no\n")
+
+    def said(result: Result) -> str:  # without the in-process Lambda's log lines
+        return "".join(line for line in result.output.splitlines(keepends=True) if not line.startswith("{"))
+
+    assert said(none).startswith(UNREAD + "Nothing to release: no Request named inference"), none.output
+    assert said(several).startswith(UNREAD + "Error: Refused:\n  More than one Hold matches 'training':\n"), several.output
+
+
+def test_ls_shows_what_each_request_is_doing_now(world: World, settings_lambda: SettingsLambda) -> None:
+    reservation = holding(world)
+    assert alertx("request", "add", "--name", "inference", "--candidate", "g5.xlarge:1:us-east-1").exit_code == 0
+
+    listed = alertx("request", "ls")
+
+    assert listed.exit_code == 0, listed.output
+    [training, inference] = listed.output.splitlines()
+    assert training.endswith(f"  now: holding {reservation} open-ended")
+    assert inference.endswith("  now: searching")
+
+
+def test_status_gives_a_pending_join_its_command_and_a_released_holds_none(world: World, settings_lambda: SettingsLambda) -> None:
+    from harness import capacity_group
+    from test_hold_groups import answer_join
+
+    capacity_group("pool")
+    added = alertx("request", "add", "--name", "training", "--mode", "hold", "--candidate", "g4dn.xlarge:1:us-east-1",
+                   "--group", "pool", "--yes")
+    assert added.exit_code == 0, added.output
+    answer_join(world, "Pending", cycles=[0])
+    world.faults.cycle = 0
+    world.run_cycle()
+    world.faults.cycle = None
+    [reservation] = states(world)
+
+    pending = alertx("status").output
+    world.faults.no_op("CancelCapacityReservation", cycles=[99])
+    world.faults.cycle = 99
+    try:
+        assert release("training", "--yes").exit_code == 0
+    finally:
+        world.faults.cycle = None
+    releasing = alertx("status").output
+
+    assert "group pool: not joined yet; to join it now: aws resource-groups group-resources" in pending
+    assert "being released" in releasing, releasing
+    assert "group pool: not joined, and never will be: the Hold is ending" in releasing
+    assert "to join it now" not in releasing and reservation in releasing

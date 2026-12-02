@@ -1,0 +1,159 @@
+name: Offline checks
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  push:
+    branches: [main]
+    # A release tag runs every test, the matrix_full rows too.
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  UV_LOCKED: 'true'
+  AWS_EC2_METADATA_DISABLED: 'true'
+jobs:
+  plan:
+    # On a push to main, skip the full jobs when the merged tree equals a PR head that passed checks.
+    if: github.event_name != 'pull_request'
+    timeout-minutes: 5
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    outputs:
+      full: ${{ steps.plan.outputs.full }}
+      reason: ${{ steps.plan.outputs.reason }}
+    steps:
+      - &checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          # On a PR, test the head itself, not the test merge with main. Empty on a push: the pushed SHA.
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - id: plan
+        run: python3 scripts/ci_full_needed.py
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+  static:
+    timeout-minutes: 35
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - &head_step
+        # The plan skips the full CI on main only after this step passed in every job that checks out code.
+        name: Tested commit is the PR head
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          tested=$(git rev-parse HEAD)
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$tested" != "$PR_HEAD" ]; then
+            echo "::error::Tested $tested, not the PR head ${PR_HEAD:-(none)}"
+            exit 1
+          fi
+          echo "Tested $tested ($GITHUB_EVENT_NAME)"
+      - &uv
+        uses: astral-sh/setup-uv@e92bafb6253dcd438e0484186d7669ea7a8ca1cc # v6.4.3
+        with:
+          version: 0.13.5
+          checksum: f68d291c75783122dad58ab77def0e13f3233f358731db5d6d7e8715603b928f
+          python-version: '3.13'
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install Terraform 1.17.2
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSLO https://releases.hashicorp.com/terraform/1.17.2/terraform_1.17.2_linux_amd64.zip
+          echo 'e6f16b2f0b137ee5729caa8c4e79a3bae4ee261acd198a1fcfa8584a6296605b  terraform_1.17.2_linux_amd64.zip' | sha256sum -c -
+          unzip -d terraform-bin terraform_1.17.2_linux_amd64.zip terraform
+          echo "$PWD/terraform-bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.terraform.d/plugin-cache
+          key: terraform-1.17.2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/.terraform.lock.hcl') }}
+      - run: |
+          mkdir -p "$HOME/.terraform.d/plugin-cache"
+          echo "TF_PLUGIN_CACHE_DIR=$HOME/.terraform.d/plugin-cache" >> "$GITHUB_ENV"
+      - name: Lint the workflow
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/actionlint.tar.gz" https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          (cd "$RUNNER_TEMP" && echo '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz' | sha256sum -c -)
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" .github/workflows/checks.yml
+      - run: exec timeout 30m scripts/check.sh --fast
+        env: &check_env
+          TMPDIR: ${{ runner.temp }}
+      - run: exec timeout 30m scripts/check.sh --terraform
+        if: success() || failure()
+        env: *check_env
+      - name: Show suite output on failure or cancellation
+        if: failure() || cancelled()
+        run: cat "$RUNNER_TEMP"/check-*.latest.log
+  pytest:
+    needs: &plan [plan]
+    # !cancelled(): plan is skipped on a PR, and a skipped need would otherwise skip this job.
+    if: &full_ci "!cancelled() && (needs.plan.outputs.full == 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full'))"
+    timeout-minutes: 25
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - *checkout
+      - *head_step
+      - *uv
+      - name: Install AWS Emulator 1.0.553
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSLo aws-emulator.deb 'https://downloads.aws.com/aws-emulator/packages/aws-emulator/LTS/aws-emulator_1.0.553-1_amd64.deb'
+          echo '1e192cfa14e3338981c14981be7201e2e252a1b0073bc16d07179e25c4f23c4d  aws-emulator.deb' | sha256sum -c -
+          dpkg-deb -x aws-emulator.deb emulator
+          echo "ALERTX_EMULATOR_BIN=$PWD/emulator/opt/aws-emulator/bin/aws-emulator" >> "$GITHUB_ENV"
+      - run: uv run --locked pytest -m "$TESTS" -n 2 --splits ${{ strategy.job-total }} --group ${{ matrix.shard }} --splitting-algorithm least_duration
+        env:
+          # When the shards run (a PR labelled ci:full, or a push to main that needs the full CI), they
+          # skip matrix_full: the PR tier selects representative outcomes and run kinds (sentinel() in
+          # tests/test_teardown_gate_matrix.py). A release tag runs every row.
+          TESTS: ${{ startsWith(github.ref, 'refs/tags/v') && 'emulator' || 'emulator and not matrix_full' }}
+  smoke:
+    needs: *plan
+    if: *full_ci
+    timeout-minutes: 25
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - *head_step
+      - *uv
+      - run: smoke/tests/run.sh
+        env:
+          SMOKE_WORKERS: "2"
+  checks:
+    timeout-minutes: 5
+    runs-on: ubuntu-24.04
+    if: always()
+    needs: [plan, static, pytest, smoke]
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+          MISSING_LABEL: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+          PASSED: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.static.result == 'success' && needs.pytest.result == 'success' && needs.smoke.result == 'success' }}
+          SKIP_FULL: ${{ github.event_name != 'pull_request' && needs.plan.result == 'success' && needs.plan.outputs.full == 'false' }}
+          SKIP_REASON: ${{ needs.plan.outputs.reason }}
+          SKIP_PASSED: ${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.static.result == 'success' }}
+        run: |
+          jq -r 'to_entries[] | select(.value.result == "failure" or .value.result == "cancelled") | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          if [ "$MISSING_LABEL" = true ]; then
+            echo 'Full CI not run: add the ci:full label before merging.'
+            exit 1
+          fi
+          if [ "$SKIP_FULL" = true ]; then
+            echo "Full CI skipped: $SKIP_REASON"
+            test "$SKIP_PASSED" = true
+            exit 0
+          fi
+          test "$PASSED" = true

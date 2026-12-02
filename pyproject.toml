@@ -1,0 +1,59 @@
+[project]
+name = "alertx"
+version = "2.1.0"
+description = "Monitors AWS GPU capacity and sends an Alert when it becomes available"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "boto3[crt]>=1.34",
+    "click>=8",
+    "pyyaml>=6.0.4",
+]
+
+[project.scripts]
+alertx = "alertx.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-xdist>=3",
+    "mypy>=1.13",
+    "types-pyyaml>=6.0.12.20261122",
+    "pytest-split==0.11.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+only-include = ["src/alertx", "terraform", "deploy/default"]
+exclude = ["**/tests", "**/.terraform", "src/alertx/aws_faults.py"]
+
+[tool.hatch.build.targets.wheel.sources]
+"src" = ""
+"terraform" = "alertx/cli/data/terraform"
+"deploy/default" = "alertx/cli/data/deploy/default"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra -n 4 --durations=25"
+markers = [
+    "expects_group_violations: the test makes the group guard fail on purpose",
+    "emulator: the test uses an AWS Emulator (set by tests/conftest.py); -m 'not emulator' is the fast tier",
+    "real_waits: the test is about the emulator's own transitions in real time: teardown's sessions see its DELETING hold, and the fixture clock's polls take real time; the arrangement's own waits stay real unmarked (tests/test_teardown.py, deleting_done)",
+    "matrix_full: an exhaustive fault-matrix row beyond its sentinels; the local full check and release tags run it, CI on PRs and main doesn't",
+]
+
+[tool.mypy]
+python_version = "3.13"
+files = ["src", "tests", "smoke/live.py"]
+mypy_path = "src"
+strict = true
+
+[[tool.mypy.overrides]]
+module = ["boto3", "boto3.*", "botocore", "botocore.*", "jmespath"]
+ignore_missing_imports = true

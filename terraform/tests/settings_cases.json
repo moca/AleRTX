@@ -1,0 +1,273 @@
+{
+  "name_valid_0": {
+    "key": "name",
+    "value": "A",
+    "valid": true
+  },
+  "name_valid_1": {
+    "key": "name",
+    "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "valid": true
+  },
+  "name_invalid_0": {
+    "key": "name",
+    "value": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "valid": false
+  },
+  "name_invalid_1": {
+    "key": "name",
+    "value": "0a",
+    "valid": false
+  },
+  "name_invalid_2": {
+    "key": "name",
+    "value": "xn--a",
+    "valid": false
+  },
+  "name_invalid_3": {
+    "key": "name",
+    "value": "sthree-a",
+    "valid": false
+  },
+  "name_invalid_4": {
+    "key": "name",
+    "value": "amzn-s3-demo-a",
+    "valid": false
+  },
+  "home_region_valid_0": {
+    "key": "home_region",
+    "value": "us-east-2",
+    "valid": true
+  },
+  "home_region_invalid_0": {
+    "key": "home_region",
+    "value": "west1",
+    "valid": false
+  },
+  "alert_email_valid_0": {
+    "key": "alert_email",
+    "value": "a@b.co",
+    "valid": true
+  },
+  "alert_email_invalid_0": {
+    "key": "alert_email",
+    "value": "a@b",
+    "valid": false
+  },
+  "alert_email_invalid_1": {
+    "key": "alert_email",
+    "value": "a b@c.io",
+    "valid": false
+  },
+  "probe_frequency_minutes_valid_0": {
+    "key": "probe_frequency_minutes",
+    "value": 1.0,
+    "valid": true
+  },
+  "probe_frequency_minutes_valid_1": {
+    "key": "probe_frequency_minutes",
+    "value": 60,
+    "valid": true
+  },
+  "probe_frequency_minutes_invalid_0": {
+    "key": "probe_frequency_minutes",
+    "value": 0,
+    "valid": false
+  },
+  "probe_frequency_minutes_invalid_1": {
+    "key": "probe_frequency_minutes",
+    "value": 61,
+    "valid": false
+  },
+  "probe_frequency_minutes_invalid_2": {
+    "key": "probe_frequency_minutes",
+    "value": 2.5,
+    "valid": false
+  },
+  "notify_cooldown_minutes_valid_0": {
+    "key": "notify_cooldown_minutes",
+    "value": 0,
+    "valid": true
+  },
+  "notify_cooldown_minutes_invalid_0": {
+    "key": "notify_cooldown_minutes",
+    "value": -1,
+    "valid": false
+  },
+  "notify_cooldown_minutes_invalid_1": {
+    "key": "notify_cooldown_minutes",
+    "value": 0.5,
+    "valid": false
+  },
+  "unused_hold_grace_minutes_valid_0": {
+    "key": "unused_hold_grace_minutes",
+    "value": 1,
+    "valid": true
+  },
+  "unused_hold_grace_minutes_invalid_0": {
+    "key": "unused_hold_grace_minutes",
+    "value": 0,
+    "valid": false
+  },
+  "unused_hold_grace_minutes_invalid_1": {
+    "key": "unused_hold_grace_minutes",
+    "value": 1.5,
+    "valid": false
+  },
+  "reserved_concurrency_valid_0": {
+    "key": "reserved_concurrency",
+    "value": null,
+    "valid": true
+  },
+  "reserved_concurrency_valid_1": {
+    "key": "reserved_concurrency",
+    "value": 1,
+    "valid": true
+  },
+  "reserved_concurrency_invalid_0": {
+    "key": "reserved_concurrency",
+    "value": 0,
+    "valid": false
+  },
+  "reserved_concurrency_invalid_1": {
+    "key": "reserved_concurrency",
+    "value": 1.5,
+    "valid": false
+  },
+  "unused_hold_repeat_hours_valid_0": {
+    "key": "unused_hold_repeat_hours",
+    "value": 0.0167,
+    "valid": true
+  },
+  "unused_hold_repeat_hours_invalid_0": {
+    "key": "unused_hold_repeat_hours",
+    "value": 0.0166,
+    "valid": false
+  },
+  "log_retention_days_valid_0": {
+    "key": "log_retention_days",
+    "value": 1,
+    "valid": true
+  },
+  "log_retention_days_valid_1": {
+    "key": "log_retention_days",
+    "value": 3653,
+    "valid": true
+  },
+  "log_retention_days_invalid_0": {
+    "key": "log_retention_days",
+    "value": 0,
+    "valid": false
+  },
+  "log_retention_days_invalid_1": {
+    "key": "log_retention_days",
+    "value": 2,
+    "valid": false
+  },
+  "log_retention_days_invalid_2": {
+    "key": "log_retention_days",
+    "value": 3654,
+    "valid": false
+  },
+  "iam_role_path_valid_0": {
+    "key": "iam_role_path",
+    "value": "/",
+    "valid": true
+  },
+  "iam_role_path_valid_1": {
+    "key": "iam_role_path",
+    "value": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/",
+    "valid": true
+  },
+  "iam_role_path_invalid_0": {
+    "key": "iam_role_path",
+    "value": "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/",
+    "valid": false
+  },
+  "iam_role_path_invalid_1": {
+    "key": "iam_role_path",
+    "value": "bad",
+    "valid": false
+  },
+  "iam_role_path_invalid_2": {
+    "key": "iam_role_path",
+    "value": "/a b/",
+    "valid": false
+  },
+  "permissions_boundary_arn_valid_0": {
+    "key": "permissions_boundary_arn",
+    "value": null,
+    "valid": true
+  },
+  "permissions_boundary_arn_valid_1": {
+    "key": "permissions_boundary_arn",
+    "value": "arn:aws:iam::aws:policy/Example",
+    "valid": true
+  },
+  "permissions_boundary_arn_valid_2": {
+    "key": "permissions_boundary_arn",
+    "value": "arn:aws:iam::123456789012:policy/Example",
+    "valid": true
+  },
+  "permissions_boundary_arn_invalid_0": {
+    "key": "permissions_boundary_arn",
+    "value": "arn:aws:iam::123:policy/A",
+    "valid": false
+  },
+  "extra_tags_valid_0": {
+    "key": "extra_tags",
+    "value": {
+      "a": ""
+    },
+    "valid": true
+  },
+  "extra_tags_valid_1": {
+    "key": "extra_tags",
+    "value": {
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "valid": true
+  },
+  "extra_tags_invalid_0": {
+    "key": "extra_tags",
+    "value": {
+      "": ""
+    },
+    "valid": false
+  },
+  "extra_tags_invalid_1": {
+    "key": "extra_tags",
+    "value": {
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": ""
+    },
+    "valid": false
+  },
+  "extra_tags_invalid_2": {
+    "key": "extra_tags",
+    "value": {
+      "a": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "valid": false
+  },
+  "extra_tags_invalid_3": {
+    "key": "extra_tags",
+    "value": {
+      "AWS:a": ""
+    },
+    "valid": false
+  },
+  "extra_tags_invalid_4": {
+    "key": "extra_tags",
+    "value": {
+      "ALERTX:a": ""
+    },
+    "valid": false
+  },
+  "extra_tags_invalid_5": {
+    "key": "extra_tags",
+    "value": {
+      "managedby": ""
+    },
+    "valid": false
+  }
+}

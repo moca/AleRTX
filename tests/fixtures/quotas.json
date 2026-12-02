@@ -1,0 +1,13 @@
+{"Quotas": [
+  {"QuotaCode": "L-3819A6DF", "QuotaName": "All G and VT Spot Instance Requests", "Value": 64.0},
+  {"QuotaCode": "L-1216C47A", "QuotaName": "Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances", "Value": 1152.0},
+  {"QuotaCode": "L-DB2E81BA", "QuotaName": "Running On-Demand G and VT instances", "Value": 512.0},
+  {"QuotaCode": "L-417A185B", "QuotaName": "Running On-Demand P instances", "Value": 384.0},
+  {"QuotaCode": "L-74FC7D96", "QuotaName": "Running On-Demand F instances", "Value": 128.0},
+  {"QuotaCode": "L-1945791B", "QuotaName": "Running On-Demand Inf instances", "Value": 128.0},
+  {"QuotaCode": "L-2C3B7624", "QuotaName": "Running On-Demand Trn instances", "Value": 256.0},
+  {"QuotaCode": "L-6E869C2A", "QuotaName": "Running On-Demand DL instances", "Value": 96.0},
+  {"QuotaCode": "L-7295265B", "QuotaName": "Running On-Demand X instances", "Value": 128.0},
+  {"QuotaCode": "L-43DA4232", "QuotaName": "Running On-Demand High Memory instances", "Value": 448.0},
+  {"QuotaCode": "L-F7808C92", "QuotaName": "Running On-Demand HPC instances", "Value": 192.0}
+]}

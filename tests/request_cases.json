@@ -1,0 +1,1184 @@
+{
+  "hyphenated_instance_sizes_are_accepted": {
+    "verdict": "accept",
+    "requests": [
+      {
+        "name": "metal",
+        "mode": "notify",
+        "candidates": [
+          {
+            "instance_type": "c7i.metal-24xl",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "availability_zone_ids": [
+              "use2-az1"
+            ],
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "a_candidate_may_be_partial": {
+    "verdict": "accept",
+    "requests": [
+      {
+        "name": "gpus",
+        "mode": "notify",
+        "candidates": [
+          {
+            "instance_type": "g6e.xlarge",
+            "instance_count": 2,
+            "region": "us-east-2",
+            "partial": true
+          },
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 4,
+            "region": "us-east-2",
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "unknown_request_mode_is_rejected": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "w",
+        "mode": "grab",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "availability_zone_ids": [
+              "use2-az1"
+            ],
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "unknown_request_candidates_mode_is_rejected": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "gpus",
+        "mode": "grab",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "hold_end_on_a_notify_request_is_rejected": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "w",
+        "mode": "notify",
+        "hold_end": {
+          "kind": "open"
+        },
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "instance_match_criteria_on_a_notify_request_is_rejected": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "w",
+        "mode": "notify",
+        "instance_match_criteria": "open",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "hold_fields_on_a_candidate_of_a_notify_request_candidates_are_rejected": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "gpus",
+        "mode": "notify",
+        "hold_end": {
+          "kind": "open"
+        },
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "a_request_naming_an_unknown_request_candidates_is_rejected": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "w",
+        "mode": "notify",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "partial": false,
+            "request_candidates": "gpu"
+          }
+        ]
+      }
+    ]
+  },
+  "a_standalone_hold_defaults_to_open_ended_with_open_matching": {
+    "verdict": "accept",
+    "requests": [
+      {
+        "name": "w",
+        "mode": "hold",
+        "hold_end": {
+          "kind": "open"
+        },
+        "instance_match_criteria": "open",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "a_hold_inherited_from_its_request_candidates_takes_the_same_defaults": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "big",
+        "mode": "hold",
+        "hold_end": {
+          "kind": "open"
+        },
+        "instance_match_criteria": "open",
+        "candidates": [
+          {
+            "instance_type": "g6e.12xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "partial": false
+          },
+          {
+            "instance_type": "g4dn.12xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "partial": false,
+            "hold_end": {
+              "kind": "duration",
+              "hours": 4
+            },
+            "instance_match_criteria": "targeted"
+          }
+        ]
+      }
+    ]
+  },
+  "notify_requests_carry_no_hold_settings": {
+    "verdict": "accept",
+    "requests": [
+      {
+        "name": "any",
+        "mode": "notify",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "partial": false
+          }
+        ]
+      },
+      {
+        "name": "n",
+        "mode": "notify",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "availability_zone_ids": [
+              "use2-az1"
+            ],
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "a_duration_without_hours_is_rejected": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "w",
+        "mode": "hold",
+        "hold_end": {
+          "kind": "duration"
+        },
+        "instance_match_criteria": "open",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "a_deadline_that_is_not_rfc_3339_is_rejected": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "w",
+        "mode": "hold",
+        "hold_end": {
+          "kind": "deadline",
+          "deadline": "next friday"
+        },
+        "instance_match_criteria": "open",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "duplicate_request_names_are_rejected": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "w",
+        "mode": "notify",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "availability_zone_ids": [
+              "use2-az1"
+            ],
+            "partial": false
+          }
+        ]
+      },
+      {
+        "name": "w",
+        "mode": "notify",
+        "candidates": [
+          {
+            "instance_type": "g6.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "availability_zone_ids": [
+              "use2-az1"
+            ],
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "an_az_name_instead_of_an_az_id_is_rejected": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "w",
+        "mode": "notify",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "availability_zone_ids": [
+              "us-east-2a"
+            ],
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "several_az_ids_reach_the_lambda_in_their_order": {
+    "verdict": "accept",
+    "requests": [
+      {
+        "name": "w",
+        "mode": "notify",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "availability_zone_ids": [
+              "use2-az3",
+              "use2-az1"
+            ],
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "an_az_name_among_az_ids_is_rejected": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "w",
+        "mode": "notify",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "availability_zone_ids": [
+              "use2-az1",
+              "us-east-2b"
+            ],
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "a_duplicate_az_id_is_rejected": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "w",
+        "mode": "notify",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "availability_zone_ids": [
+              "use2-az1",
+              "use2-az1"
+            ],
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "an_empty_az_id_list_is_rejected": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "w",
+        "mode": "notify",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "availability_zone_ids": [],
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "an_az_id_of_another_region_is_rejected": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "w",
+        "mode": "notify",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "availability_zone_ids": [
+              "use2-az1",
+              "usw2-az1"
+            ],
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "az_ids_of_each_requests_own_region_are_accepted": {
+    "verdict": "accept",
+    "requests": [
+      {
+        "name": "a",
+        "mode": "notify",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "eu-west-1",
+            "availability_zone_ids": [
+              "euw1-az1"
+            ],
+            "partial": false
+          }
+        ]
+      },
+      {
+        "name": "b",
+        "mode": "notify",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "ap-southeast-2",
+            "availability_zone_ids": [
+              "apse2-az3",
+              "apse2-az1"
+            ],
+            "partial": false
+          }
+        ]
+      },
+      {
+        "name": "c",
+        "mode": "notify",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "ca-central-1",
+            "availability_zone_ids": [
+              "cac1-az4"
+            ],
+            "partial": false
+          }
+        ]
+      },
+      {
+        "name": "d",
+        "mode": "notify",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-gov-west-1",
+            "availability_zone_ids": [
+              "usgw1-az1"
+            ],
+            "partial": false
+          }
+        ]
+      },
+      {
+        "name": "e",
+        "mode": "notify",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "cn-northwest-1",
+            "availability_zone_ids": [
+              "cnnw1-az1"
+            ],
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "mac_instance_types_are_rejected": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "w",
+        "mode": "notify",
+        "candidates": [
+          {
+            "instance_type": "mac2.metal",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "availability_zone_ids": [
+              "use2-az1"
+            ],
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "zero_instances_are_rejected": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "w",
+        "mode": "notify",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 0,
+            "region": "us-east-2",
+            "availability_zone_ids": [
+              "use2-az1"
+            ],
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "a_request_name_with_a_space_is_rejected": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "my request",
+        "mode": "notify",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "availability_zone_ids": [
+              "use2-az1"
+            ],
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "an_instance_type_without_a_size_is_rejected": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "w",
+        "mode": "notify",
+        "candidates": [
+          {
+            "instance_type": "g4dn",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "availability_zone_ids": [
+              "use2-az1"
+            ],
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "an_az_name_as_the_region_is_rejected": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "w",
+        "mode": "notify",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2a",
+            "availability_zone_ids": [
+              "use2-az1"
+            ],
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "unknown_instance_match_criteria_is_rejected": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "w",
+        "mode": "hold",
+        "hold_end": {
+          "kind": "open"
+        },
+        "instance_match_criteria": "any",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "a_request_that_grows_an_existing_reservation_is_rejected": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "w",
+        "mode": "hold",
+        "hold_end": {
+          "kind": "open"
+        },
+        "instance_match_criteria": "open",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "grow_capacity_reservation_id": "cr-0123456789abcdef0",
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "duplicate_request_candidates_names_are_rejected": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "gpus",
+        "mode": "notify",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "partial": false
+          }
+        ]
+      },
+      {
+        "name": "gpus",
+        "mode": "hold",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "the_retired_availability_zone_id_is_rejected": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "w",
+        "mode": "hold",
+        "hold_end": {
+          "kind": "open"
+        },
+        "instance_match_criteria": "open",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "availability_zone_id": "use2-az3",
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "an_az_id_with_trailing_components_is_rejected": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "w",
+        "mode": "notify",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "availability_zone_ids": [
+              "use2-az1-bogus-az2"
+            ],
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "a_local_zone_id_of_another_region_is_rejected": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "w",
+        "mode": "notify",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "availability_zone_ids": [
+              "usw2-lax1-az1"
+            ],
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "a_local_zone_id_of_the_requests_region_is_accepted": {
+    "verdict": "accept",
+    "requests": [
+      {
+        "name": "w",
+        "mode": "notify",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-west-2",
+            "availability_zone_ids": [
+              "usw2-lax1-az1",
+              "usw2-az2"
+            ],
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "readme_multiple_candidates": {
+    "verdict": "accept",
+    "requests": [
+      {
+        "name": "one-big-gpu",
+        "mode": "hold",
+        "hold_end": {
+          "kind": "duration",
+          "hours": 8
+        },
+        "instance_match_criteria": "open",
+        "candidates": [
+          {
+            "instance_type": "g6e.xlarge",
+            "instance_count": 1,
+            "region": "us-east-1",
+            "partial": false
+          },
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 2,
+            "region": "us-east-1",
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "different_hold_end": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "one-big-gpu",
+        "mode": "hold",
+        "hold_end": {
+          "kind": "duration",
+          "hours": 8
+        },
+        "instance_match_criteria": "open",
+        "candidates": [
+          {
+            "instance_type": "g6e.xlarge",
+            "instance_count": 1,
+            "region": "us-east-1",
+            "partial": false
+          },
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 2,
+            "region": "us-east-1",
+            "partial": false,
+            "hold_end": {
+              "kind": "open"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "different_matching": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "one-big-gpu",
+        "mode": "hold",
+        "hold_end": {
+          "kind": "duration",
+          "hours": 8
+        },
+        "instance_match_criteria": "open",
+        "candidates": [
+          {
+            "instance_type": "g6e.xlarge",
+            "instance_count": 1,
+            "region": "us-east-1",
+            "partial": false
+          },
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 2,
+            "region": "us-east-1",
+            "partial": false,
+            "instance_match_criteria": "targeted"
+          }
+        ]
+      }
+    ]
+  },
+  "different_schedule": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "one-big-gpu",
+        "mode": "hold",
+        "hold_end": {
+          "kind": "duration",
+          "hours": 8
+        },
+        "instance_match_criteria": "open",
+        "candidates": [
+          {
+            "instance_type": "g6e.xlarge",
+            "instance_count": 1,
+            "region": "us-east-1",
+            "partial": false
+          },
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 2,
+            "region": "us-east-1",
+            "partial": false,
+            "search_schedule": {
+              "timezone": "UTC",
+              "days": [
+                "MON"
+              ],
+              "slots": [
+                "09:00-10:00"
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "duplicate_identity": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "one-big-gpu",
+        "mode": "hold",
+        "hold_end": {
+          "kind": "duration",
+          "hours": 8
+        },
+        "instance_match_criteria": "open",
+        "candidates": [
+          {
+            "instance_type": "g6e.xlarge",
+            "instance_count": 1,
+            "region": "us-east-1",
+            "partial": false
+          },
+          {
+            "instance_type": "g6e.xlarge",
+            "instance_count": 2,
+            "region": "us-east-1",
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "standalone_name_collision": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "one-big-gpu",
+        "mode": "hold",
+        "hold_end": {
+          "kind": "duration",
+          "hours": 8
+        },
+        "instance_match_criteria": "open",
+        "candidates": [
+          {
+            "instance_type": "g6e.xlarge",
+            "instance_count": 1,
+            "region": "us-east-1",
+            "partial": false
+          },
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 2,
+            "region": "us-east-1",
+            "partial": false
+          }
+        ]
+      },
+      {
+        "name": "one-big-gpu",
+        "mode": "notify",
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "scheduled_request": {
+    "verdict": "accept",
+    "requests": [
+      {
+        "name": "gpu",
+        "mode": "notify",
+        "search_schedule": {
+          "timezone": "Europe/Paris",
+          "days": [
+            "FRI"
+          ],
+          "slots": [
+            "22:00-06:00",
+            "12:00-13:00"
+          ]
+        },
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "zone_format": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "gpu",
+        "mode": "notify",
+        "search_schedule": {
+          "timezone": "bad zone",
+          "days": [
+            "FRI"
+          ],
+          "slots": [
+            "22:00-06:00",
+            "12:00-13:00"
+          ]
+        },
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "unknown_day": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "gpu",
+        "mode": "notify",
+        "search_schedule": {
+          "timezone": "Europe/Paris",
+          "days": [
+            "FRY"
+          ],
+          "slots": [
+            "22:00-06:00",
+            "12:00-13:00"
+          ]
+        },
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "empty_days": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "gpu",
+        "mode": "notify",
+        "search_schedule": {
+          "timezone": "Europe/Paris",
+          "days": [],
+          "slots": [
+            "22:00-06:00",
+            "12:00-13:00"
+          ]
+        },
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "empty_slots": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "gpu",
+        "mode": "notify",
+        "search_schedule": {
+          "timezone": "Europe/Paris",
+          "days": [
+            "FRI"
+          ],
+          "slots": []
+        },
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "malformed_slot": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "gpu",
+        "mode": "notify",
+        "search_schedule": {
+          "timezone": "Europe/Paris",
+          "days": [
+            "FRI"
+          ],
+          "slots": [
+            "24:00-10:00"
+          ]
+        },
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "zero_length": {
+    "verdict": "reject",
+    "requests": [
+      {
+        "name": "gpu",
+        "mode": "notify",
+        "search_schedule": {
+          "timezone": "Europe/Paris",
+          "days": [
+            "FRI"
+          ],
+          "slots": [
+            "08:00-08:00"
+          ]
+        },
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "iana_zone_without_a_slash": {
+    "verdict": "accept",
+    "requests": [
+      {
+        "name": "gpu",
+        "mode": "notify",
+        "search_schedule": {
+          "timezone": "Japan",
+          "days": [
+            "MON"
+          ],
+          "slots": [
+            "08:00-18:00"
+          ]
+        },
+        "candidates": [
+          {
+            "instance_type": "g4dn.xlarge",
+            "instance_count": 1,
+            "region": "us-east-2",
+            "partial": false
+          }
+        ]
+      }
+    ]
+  },
+  "an_empty_document_lists_no_requests": {
+    "verdict": "accept",
+    "requests": []
+  }
+}

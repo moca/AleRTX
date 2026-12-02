@@ -1,0 +1,992 @@
+import json
+import re
+import os
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import boto3
+import pytest
+from botocore.exceptions import ClientError
+from botocore.stub import Stubber
+from click.testing import CliRunner
+from emulator import Emulator
+
+from alertx.cli import bucket as storage
+from alertx.cli import main
+from alertx.cli import terraform
+from alertx.cli.stacks import records
+
+
+def local_record(name: str) -> dict[str, Any]:
+    account = boto3.client("sts").get_caller_identity()["Account"]
+    return dict(records()[f"{account}/{name}"])
+
+
+def chosen_bucket(name: str, region: str = "us-east-1") -> None:
+    """A bucket the admin made for ``--state-bucket``, versioned as deploy requires."""
+    s3 = boto3.client("s3", region_name=region)
+    s3.create_bucket(Bucket=name, **({} if region == "us-east-1" else {
+        "CreateBucketConfiguration": {"LocationConstraint": region}}))
+    s3.put_bucket_versioning(Bucket=name, VersioningConfiguration={"Status": "Enabled"})
+
+
+def test_deploy_help() -> None:
+    assert "--help" in subprocess.check_output(
+        ["alertx", "deploy", "--help"], text=True
+    )
+
+
+def test_terraform_checked_before_questions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+
+    monkeypatch.setenv("PATH", str(tmp_path))
+    result = CliRunner().invoke(main, ["deploy"])
+    assert result.exit_code and "Terraform" in result.output
+
+
+@pytest.fixture
+def log(emulator: Emulator, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv(
+        "FAKE_APPLY_ACCOUNT", boto3.client("sts").get_caller_identity()["Account"]
+    )
+    monkeypatch.setenv("FAKE_PLAN", '{"resource_changes": []}')
+    terraform = tmp_path / "terraform"
+    fake = Path(__file__).with_name("fake_terraform.py")
+    terraform.write_text(f"#!{sys.executable}\n" + fake.read_text())
+    terraform.chmod(0o755)
+    log = tmp_path / "calls"
+    monkeypatch.setenv("TF_LOGFILE", str(log))
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    return log
+
+
+def test_flags_deploy_without_questions(emulator: Emulator, log: Path) -> None:
+    result = CliRunner().invoke(
+        main,
+        [
+            "deploy",
+            "--yes",
+            "--name",
+            "example",
+            "--home-region",
+            "us-east-1",
+            "--alert-email",
+            "admin@example.org",
+            "--probe-frequency-minutes",
+            "11",
+            "--notify-cooldown-minutes",
+            "0",
+            "--unused-hold-grace-minutes",
+            "3",
+            "--unused-hold-repeat-hours",
+            "0.25",
+            "--extra-tags",
+            '{"Owner":"ops"}',
+            "--reserved-concurrency",
+            "null",
+            "--log-retention-days",
+            "7",
+            "--iam-role-path",
+            "/ops/",
+            "--permissions-boundary-arn",
+            "arn:aws:iam::aws:policy/ReadOnlyAccess",
+        ],
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert "run: alertx request add" in result.output
+    # Opening the link isn't enough: the subscription stays PendingConfirmation until the page's
+    # button is clicked (v2 live smoke, run 1).
+    assert "then click Confirm subscription on the page" in result.output
+    record = local_record("example")
+    values = json.load(
+        boto3.client("s3").get_object(
+            Bucket=record["bucket"], Key="example/terraform.tfvars.json"
+        )["Body"]
+    )
+    assert values["reserved_concurrency"] is None
+    assert values["unused_hold_repeat_hours"] == 0.25
+    assert values["iam_role_path"] == "/ops/"
+    calls = log.read_text()
+    for argument in [
+        "-backend-config=key=example/terraform.tfstate",
+        "-backend-config=encrypt=true",
+        "-backend-config=use_lockfile=true",
+        "plan -input=false -out=deploy.tfplan",
+        "apply -input=false deploy.tfplan",
+    ]:
+        assert argument in calls
+
+
+def test_managed_bucket_protections_and_saved_defaults(
+    emulator: Emulator, log: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The emulator enables all four flags at creation, even if deploy omits the PUT.
+    caplog.set_level("DEBUG", logger="botocore.endpoint")
+    runner = CliRunner()
+    result = runner.invoke(
+        main,
+        [
+            "deploy",
+            "--yes",
+            "--name",
+            "team",
+            "--alert-email",
+            "admin@example.org",
+            "--extra-tags",
+            '{"team":"gpu"}',
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    record = local_record("team")
+    assert "OperationModel(name=PutPublicAccessBlock)" in caplog.text
+    assert record["bucket_created"] and record["last_deploy"]
+    s3 = boto3.client("s3")
+    bucket = record["bucket"]
+    assert s3.get_public_access_block(Bucket=bucket)[
+        "PublicAccessBlockConfiguration"
+    ] == dict.fromkeys(
+        [
+            "BlockPublicAcls",
+            "IgnorePublicAcls",
+            "BlockPublicPolicy",
+            "RestrictPublicBuckets",
+        ],
+        True,
+    )
+    assert s3.get_bucket_versioning(Bucket=bucket)["Status"] == "Enabled"
+    encryption = s3.get_bucket_encryption(Bucket=bucket)[
+        "ServerSideEncryptionConfiguration"
+    ]
+    assert (
+        encryption["Rules"][0]["ApplyServerSideEncryptionByDefault"]["SSEAlgorithm"]
+        == "AES256"
+    )
+    assert s3.get_bucket_ownership_controls(Bucket=bucket)["OwnershipControls"][
+        "Rules"
+    ] == [{"ObjectOwnership": "BucketOwnerEnforced"}]
+    assert {"Key": "team", "Value": "gpu"} in s3.get_bucket_tagging(Bucket=bucket)[
+        "TagSet"
+    ]
+    assert (
+        json.load(s3.get_object(Bucket=bucket, Key="team/stack.json")["Body"]) == record
+    )
+    key = "team/terraform.tfvars.json"
+    values = json.load(s3.get_object(Bucket=bucket, Key=key)["Body"])
+    values["alert_email"] = "edited@example.org"
+    s3.put_object(Bucket=bucket, Key=key, Body=json.dumps(values))
+    result = runner.invoke(main, ["deploy"], input="\n\ny\n" + "\n" * 6 + "y\n")
+    assert result.exit_code == 0, result.output
+    assert "[edited@example.org]" in result.output
+    assert json.load(s3.get_object(Bucket=bucket, Key=key)["Body"]) == values
+
+
+def test_refuses_different_account(
+    emulator: Emulator, log: Path, tmp_path: Path
+) -> None:
+    path = tmp_path / "config/alertx/stacks.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps(
+            {"team": {"name": "team", "region": "us-east-1", "account": "different"}}
+        )
+    )
+    result = CliRunner().invoke(main, ["deploy", "--yes"])
+    assert result.exit_code and "belongs to account different" in result.output
+    assert "init" not in log.read_text()
+
+
+def test_existing_bucket_stays_user_owned(emulator: Emulator, log: Path) -> None:
+    chosen_bucket("my-existing-bucket")
+    result = CliRunner().invoke(
+        main,
+        [
+            "deploy",
+            "--yes",
+            "--state-bucket",
+            "my-existing-bucket",
+            "--alert-email",
+            "user@example.org",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert local_record("alertx")["bucket_created"] is False
+
+
+@pytest.mark.parametrize("suspended", [False, True], ids=["never versioned", "versioning suspended"])
+def test_a_chosen_bucket_without_versioning_enabled_is_refused_and_left_as_it_is(
+    emulator: Emulator, log: Path, suspended: bool
+) -> None:
+    s3 = boto3.client("s3")
+    s3.create_bucket(Bucket="my-existing-bucket")
+    if suspended:
+        s3.put_bucket_versioning(Bucket="my-existing-bucket", VersioningConfiguration={"Status": "Suspended"})
+
+    result = CliRunner().invoke(
+        main, ["deploy", "--yes", "--state-bucket", "my-existing-bucket", "--alert-email", "user@example.org"])
+
+    assert result.exit_code == 1, result.output
+    assert "The state bucket my-existing-bucket must have versioning enabled (aws s3api put-bucket-versioning " \
+        "--bucket my-existing-bucket --versioning-configuration Status=Enabled)" in result.output
+    assert s3.get_bucket_versioning(Bucket="my-existing-bucket").get("Status") == ("Suspended" if suspended else None)
+    assert s3.list_objects_v2(Bucket="my-existing-bucket").get("Contents", []) == []
+    assert "init" not in (log.read_text() if log.exists() else "")
+
+
+def test_cross_region_bucket_refused(emulator: Emulator, log: Path) -> None:
+    boto3.client("s3").create_bucket(Bucket="my-existing-bucket")
+    result = CliRunner().invoke(
+        main,
+        [
+            "deploy",
+            "--yes",
+            "--home-region",
+            "us-west-2",
+            "--state-bucket",
+            "my-existing-bucket",
+        ],
+    )
+    assert result.exit_code and "is in us-east-1" in result.output
+
+
+def test_staged_root_validates_with_locked_providers(tmp_path: Path) -> None:
+    from alertx.cli.terraform import prepare
+
+    root = prepare(tmp_path)
+    assert (root / ".terraform.lock.hcl").is_file()
+    subprocess.run(
+        ["terraform", "init", "-backend=false", "-input=false", "-lockfile=readonly"],
+        cwd=root,
+        check=True,
+    )
+    subprocess.run(["terraform", "validate"], cwd=root, check=True)
+
+
+def test_invalid_settings_stop_before_init(emulator: Emulator, log: Path) -> None:
+    for option, value in [
+        ("--probe-frequency-minutes", "61"),
+        ("--extra-tags", '{"ManagedBy":"x"}'),
+        ("--unused-hold-repeat-hours", "nan"),
+        ("--log-retention-days", "9"),
+        ("--iam-role-path", "bad"),
+        ("--permissions-boundary-arn", "bad"),
+        ("--reserved-concurrency", "0"),
+    ]:
+        result = CliRunner().invoke(
+            main, ["deploy", "--yes", "--alert-email", "a@b.org", option, value]
+        )
+        assert result.exit_code and "Invalid" in result.output, (option, result.output)
+    assert "init" not in log.read_text()
+
+
+@pytest.mark.parametrize("region", ["us-gov-west-1", "cn-north-1"])
+def test_a_region_outside_the_aws_partition_is_refused_before_anything(
+    emulator: Emulator, log: Path, region: str
+) -> None:
+    result = CliRunner().invoke(main, ["deploy", "--yes", "--alert-email", "a@b.org", "--home-region", region])
+
+    assert result.exit_code and "AleRTX supports the aws partition only" in result.output, result.output
+    assert f"{region} is in " in result.output
+    assert not log.exists() or "init" not in log.read_text()
+    assert boto3.client("s3").list_buckets()["Buckets"] == []
+
+
+MULTIBYTE = {"k0": "中" * 256, "k1": "中" * 256, "k2": "中" * 162 + "a"}
+"""extra_tags whose jsonencode is exactly 2048 UTF-8 bytes (checked with terraform)."""
+NORMALISED = {"a": "\ufa6c" * 255, "b": "\ufa6c" * 253 + "x"}
+"""extra_tags of exactly 2048 bytes as Terraform encodes them (checked with terraform): it
+normalises strings to NFC, and U+FA6C, three UTF-8 bytes, becomes U+242EE, four."""
+
+
+@pytest.mark.parametrize(
+    ("tags", "reason"),
+    [
+        ('{"a=b": "gpu"}', "extra_tags: a key may not contain ="),
+        ('{"team": " gpu "}', "extra_tags: keys and values may not start or end with whitespace"),
+        ('{"team": "\\ud800"}', "extra_tags: keys and values must be valid Unicode (no lone surrogates)"),
+        ('{"Alertx:Stack": "x"}', "extra_tags: key 'Alertx:Stack' is reserved: "
+                                  "aws:*, alertx:* and ManagedBy, in any case, belong to AWS and AleRTX"),
+        (json.dumps({f"s{n}": "x" for n in range(48)}), "extra_tags: at most 47 keys"),
+        (json.dumps({f"k{n:02}": "v" * 256 for n in range(8)}),
+         "extra_tags is too large for the settings Lambda environment (2121 bytes; at most 2048)"),
+        (json.dumps(MULTIBYTE | {"k2": MULTIBYTE["k2"] + "a"}),  # 3 bytes a character, as Terraform counts
+         "extra_tags is too large for the settings Lambda environment (2049 bytes; at most 2048)"),
+        (json.dumps(NORMALISED | {"b": "\ufa6c" * 254 + "x"}),  # 1535 bytes before NFC
+         "extra_tags is too large for the settings Lambda environment (2052 bytes; at most 2048)"),
+        (json.dumps({k: "\ufa6c" * 255 for k in "ab"}),
+         "extra_tags is too large for the settings Lambda environment (2055 bytes; at most 2048)"),
+    ],
+)
+def test_invalid_extra_tags_stop_before_init_with_the_reason(
+    emulator: Emulator, log: Path, tags: str, reason: str
+) -> None:
+    result = CliRunner().invoke(
+        main, ["deploy", "--yes", "--alert-email", "a@b.org", "--extra-tags", tags]
+    )
+
+    assert result.exit_code and reason in " ".join(result.output.split()), result.output
+    assert not log.exists() or "init" not in log.read_text()
+
+
+@pytest.mark.parametrize("tags", [{f"s{n}": "x" for n in range(46)} | {"selector": "a=b"}, MULTIBYTE, NORMALISED],
+                         ids=["47-keys-and-equals", "2048-bytes", "2048-bytes-after-nfc"])
+def test_extra_tags_at_their_limits_deploy(emulator: Emulator, log: Path, tags: dict[str, str]) -> None:
+    result = CliRunner().invoke(
+        main, ["deploy", "--yes", "--name", "eq", "--alert-email", "a@b.org", "--extra-tags", json.dumps(tags)]
+    )
+
+    assert result.exit_code == 0, result.output
+    record = local_record("eq")
+    values = json.load(
+        boto3.client("s3").get_object(Bucket=record["bucket"], Key="eq/terraform.tfvars.json")["Body"]
+    )
+    assert values["extra_tags"] == tags
+
+
+def test_concurrent_deploy_cannot_apply_while_settings_are_being_saved(
+    emulator: Emulator, log: Path
+) -> None:
+    s3 = boto3.client("s3")
+    chosen_bucket("my-existing-bucket")
+    s3.put_object(
+        Bucket="my-existing-bucket", Key="alertx/deploy.lock", Body="other deploy"
+    )
+    result = CliRunner().invoke(
+        main,
+        [
+            "deploy",
+            "--yes",
+            "--state-bucket",
+            "my-existing-bucket",
+            "--alert-email",
+            "user@example.org",
+        ],
+    )
+    assert result.exit_code and "deploy.lock" in result.output
+    assert "apply " not in log.read_text()
+
+
+def test_provider_refuses_different_apply_account(
+    emulator: Emulator, log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_APPLY_ACCOUNT", "999999999999")
+    result = CliRunner().invoke(
+        main, ["deploy", "--yes", "--alert-email", "ops@example.org"]
+    )
+    assert result.exit_code and "apply" in result.output
+
+
+@pytest.mark.parametrize("allow", [False, True])
+def test_destructive_plan_requires_opt_in(
+    emulator: Emulator, log: Path, monkeypatch: pytest.MonkeyPatch, allow: bool
+) -> None:
+    changes = [
+        {"address": name, "change": {"actions": actions}}
+        for name, actions in [
+            ("table.old", ["delete"]),
+            ("table.new", ["create", "delete"]),
+        ]
+    ]
+    monkeypatch.setenv("FAKE_PLAN", json.dumps({"resource_changes": changes}))
+    args = ["deploy", "--yes", "--alert-email", "ops@example.org"]
+    result = CliRunner().invoke(main, args + (["--allow-destroy"] if allow else []))
+    assert "delete table.old" in result.output and "replace table.new" in result.output
+    assert ("apply " in log.read_text()) == allow
+    assert (result.exit_code == 0) == allow
+
+
+def test_terraform_version_floor_matches_both_packaged_roots(tmp_path: Path) -> None:
+    import re
+
+    from alertx.cli.terraform import prepare
+
+    root = prepare(tmp_path)
+    for path in (root / "main.tf", tmp_path / "terraform/versions.tf"):
+        assert re.search(r'required_version\s*=\s*">= 1\.10"', path.read_text())
+
+
+def test_second_machine_discovers_region_and_settings(
+    emulator: Emulator, log: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    runner = CliRunner()
+    args = ["deploy", "--name", "team", "--yes"]
+    first = runner.invoke(
+        main, args + ["--alert-email", "ops@example.org", "--home-region", "eu-west-1"]
+    )
+    assert first.exit_code == 0, first.output
+    account = boto3.client("sts").get_caller_identity()["Account"]
+    storage = f"team-tfstate-{account}"
+    assert (
+        boto3.client("s3").get_bucket_location(Bucket=storage)["LocationConstraint"]
+        == "eu-west-1"
+    )
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "second"))
+    second = runner.invoke(main, args)
+    assert second.exit_code == 0, second.output
+    assert "eu-west-1" in second.output and "ops@example.org" in second.output
+
+
+def test_outputs_version_and_newer_record(emulator: Emulator, log: Path) -> None:
+    from importlib.metadata import version
+
+    runner = CliRunner()
+    assert version("alertx") in runner.invoke(main, ["--version"]).output
+    args = ["deploy", "--yes", "--alert-email", "ops@example.org"]
+    assert runner.invoke(main, args).exit_code == 0
+    record = local_record("alertx")
+    assert record["alertx_version"] == version("alertx")
+    assert record["outputs"] == dict(
+        function_name="cycle",
+        config_table_name="config",
+        state_table_name="state",
+        alert_topic_arn="topic",
+        settings_function_name="settings",
+        settings_alias_arn="arn:aws:lambda:us-east-1:000000000000:function:settings:live",
+    )
+    record["alertx_version"] = "999.0.0"
+    boto3.client("s3").put_object(
+        Bucket=record["bucket"], Key="alertx/stack.json", Body=json.dumps(record)
+    )
+    result = runner.invoke(main, args)
+    assert result.exit_code and "999.0.0" in result.output
+    assert log.read_text().count("apply ") == 1
+
+
+def test_2_1_0_updates_a_0_1_0_stack_which_then_refuses_0_1_0(
+    emulator: Emulator, log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = CliRunner()
+    args = ["deploy", "--yes", "--alert-email", "ops@example.org"]
+    assert runner.invoke(main, args).exit_code == 0
+    record = local_record("alertx") | {"alertx_version": "0.1.0"}
+    obj = dict(Bucket=record["bucket"], Key="alertx/stack.json")
+    s3 = boto3.client("s3")
+    s3.put_object(**obj, Body=json.dumps(record))
+
+    updated = runner.invoke(main, args)
+    assert updated.exit_code == 0, updated.output
+    assert json.load(s3.get_object(**obj)["Body"])["alertx_version"] == "2.1.0"
+
+    monkeypatch.setattr("alertx.cli.version", lambda _: "0.1.0")
+    refused = runner.invoke(main, args)
+    assert refused.exit_code
+    assert "newer AleRTX 2.1.0; upgrade AleRTX 0.1.0" in refused.output
+    assert log.read_text().count("apply ") == 2
+
+
+def test_remote_only_record_rejects_other_account(
+    emulator: Emulator, log: Path
+) -> None:
+    s3 = boto3.client("s3")
+    s3.create_bucket(Bucket="existing-bucket")
+    s3.put_object(
+        Bucket="existing-bucket",
+        Key="alertx/stack.json",
+        Body=json.dumps(dict(account="other", name="alertx")),
+    )
+    result = CliRunner().invoke(
+        main, ["deploy", "--yes", "--state-bucket", "existing-bucket"]
+    )
+    assert result.exit_code and "belongs to account other" in result.output
+
+
+def test_head_bucket_checks_expected_owner(emulator: Emulator) -> None:
+    import click
+    from botocore.stub import Stubber
+
+    from alertx.cli.bucket import location
+
+    s3 = boto3.client("s3")
+    with Stubber(s3) as stub:
+        stub.add_client_error(
+            "head_bucket",
+            "AccessDenied",
+            http_status_code=403,
+            expected_params={"Bucket": "external", "ExpectedBucketOwner": "owner"},
+        )
+        with pytest.raises(
+            click.ClickException, match="Cannot access bucket external as owner owner"
+        ):
+            location(s3, "external", "owner")
+
+
+def test_repair_before_plan_and_first_write(
+    emulator: Emulator, log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    args = ["deploy", "--yes", "--alert-email", "ops@example.org"]
+    runner = CliRunner()
+    assert runner.invoke(main, args).exit_code == 0
+    s3 = boto3.client("s3")
+    bucket = local_record("alertx")["bucket"]
+    versions = s3.list_object_versions(Bucket=bucket, Prefix="alertx/stack.json")[
+        "Versions"
+    ]
+    assert all(v["VersionId"] != "null" for v in versions)
+    s3.delete_public_access_block(Bucket=bucket)
+    s3.delete_bucket_ownership_controls(Bucket=bucket)
+    s3.put_bucket_encryption(
+        Bucket=bucket,
+        ServerSideEncryptionConfiguration={
+            "Rules": [
+                {"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "aws:kms"}}
+            ]
+        },
+    )
+    monkeypatch.setenv("FAKE_PLAN_FAILURE", "1")
+    result = runner.invoke(main, args)
+    assert result.exit_code and "plan" in result.output
+    assert (
+        s3.get_bucket_encryption(Bucket=bucket)["ServerSideEncryptionConfiguration"][
+            "Rules"
+        ][0]["ApplyServerSideEncryptionByDefault"]["SSEAlgorithm"]
+        == "AES256"
+    )
+    assert all(
+        s3.get_public_access_block(Bucket=bucket)[
+            "PublicAccessBlockConfiguration"
+        ].values()
+    )
+    assert s3.get_bucket_ownership_controls(Bucket=bucket)["OwnershipControls"][
+        "Rules"
+    ] == [{"ObjectOwnership": "BucketOwnerEnforced"}]
+
+
+def test_record_refuses_state_bucket_change(emulator: Emulator, log: Path) -> None:
+    runner = CliRunner()
+    args = ["deploy", "--yes", "--alert-email", "ops@example.org"]
+    assert runner.invoke(main, args).exit_code == 0
+    boto3.client("s3").create_bucket(Bucket="alternate-bucket")
+    result = runner.invoke(main, args + ["--state-bucket", "alternate-bucket"])
+    assert result.exit_code and "recorded stack uses a different" in result.output
+
+
+def test_existing_bucket_gets_first_record_before_apply(
+    emulator: Emulator, log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s3 = boto3.client("s3")
+    chosen_bucket("existing-bucket")
+    monkeypatch.setenv("FAKE_PLAN_FAILURE", "1")
+    result = CliRunner().invoke(
+        main,
+        [
+            "deploy",
+            "--yes",
+            "--alert-email",
+            "ops@example.org",
+            "--state-bucket",
+            "existing-bucket",
+        ],
+    )
+    assert result.exit_code and "plan" in result.output
+    assert (
+        json.load(
+            s3.get_object(Bucket="existing-bucket", Key="alertx/stack.json")["Body"]
+        )["bucket_created"]
+        is False
+    )
+
+
+def test_the_first_published_record_names_a_deployment_later_deploys_keep(
+    emulator: Emulator, log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s3 = boto3.client("s3")
+    args = ["deploy", "--yes", "--alert-email", "ops@example.org"]
+    monkeypatch.setenv("FAKE_PLAN_FAILURE", "1")
+    assert CliRunner().invoke(main, args).exit_code  # published before the plan, which failed
+    [name] = [b["Name"] for b in s3.list_buckets()["Buckets"] if b["Name"].startswith("alertx-tfstate-")]
+    first = json.load(s3.get_object(Bucket=name, Key="alertx/stack.json")["Body"])["deployment_id"]
+    monkeypatch.delenv("FAKE_PLAN_FAILURE")
+
+    assert CliRunner().invoke(main, args).exit_code == 0
+    assert CliRunner().invoke(main, args).exit_code == 0
+
+    assert re.fullmatch(r"[0-9a-f]{32}", first)
+    assert json.load(s3.get_object(Bucket=name, Key="alertx/stack.json")["Body"])["deployment_id"] == first
+    assert local_record("alertx")["deployment_id"] == first
+
+
+def test_of_two_first_deploys_the_record_published_first_names_the_deployment(
+    emulator: Emulator, log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s3 = boto3.client("s3")
+    chosen_bucket("existing-bucket")
+    made, raced = boto3.Session, list[bool]()
+
+    def first_publish(params: dict[str, Any], **_: Any) -> None:  # another deploy publishes first
+        if params["Key"] == "alertx/stack.json" and not raced:
+            raced.append(True)
+            winner = json.loads(params["Body"]) | {"deployment_id": "winner"}
+            s3.put_object(Bucket="existing-bucket", Key="alertx/stack.json", Body=json.dumps(winner).encode())
+
+    def session(*args: Any, **kwargs: Any) -> Any:
+        new = made(*args, **kwargs)
+        new.events.register("provide-client-params.s3.PutObject", first_publish)
+        return new
+
+    monkeypatch.setattr(boto3, "Session", session)
+
+    result = CliRunner().invoke(
+        main, ["deploy", "--yes", "--alert-email", "ops@example.org", "--state-bucket", "existing-bucket"])
+
+    assert raced and result.exit_code == 0, result.output
+    assert json.load(s3.get_object(Bucket="existing-bucket", Key="alertx/stack.json")["Body"])["deployment_id"] \
+        == "winner"
+    assert local_record("alertx")["deployment_id"] == "winner"
+
+
+def test_implicit_name_is_scoped_to_account(
+    emulator: Emulator, log: Path, tmp_path: Path
+) -> None:
+    path = tmp_path / "config/alertx/stacks.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"other/prod": dict(name="prod", account="other")}))
+    result = CliRunner().invoke(
+        main, ["deploy", "--yes", "--alert-email", "ops@example.org"]
+    )
+    assert result.exit_code == 0 and '"name": "alertx"' in result.output
+
+
+@pytest.mark.parametrize("response,applied", [("y", False), ("yes", True)])
+def test_first_interactive_deploy_reviews_destructive_plan(
+    emulator: Emulator,
+    log: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    response: str,
+    applied: bool,
+) -> None:
+    monkeypatch.setenv(
+        "FAKE_PLAN",
+        json.dumps(
+            {
+                "resource_changes": [
+                    {
+                        "address": "table.old",
+                        "change": {"actions": ["delete", "create"]},
+                    }
+                ]
+            }
+        ),
+    )
+    answers = ["", "", "yes", "owner@example.org", "6.0", "", "", "", "", response]
+    result = CliRunner().invoke(main, ["deploy"], input="\n".join(answers) + "\n")
+    for message in [
+        "Stack name",
+        "Deploy with this identity?",
+        "Probe frequency (minutes)",
+        "Unused-Hold reminder delay",
+        "state bucket and stack record",
+        "replace table.old",
+        "Type yes",
+    ]:
+        assert message in result.output, result.output
+    assert (result.exit_code == 0) == applied
+    assert ("apply " in log.read_text()) == applied
+
+
+def test_missing_email_reports_required_flag(emulator: Emulator, log: Path) -> None:
+    result = CliRunner().invoke(main, ["deploy", "--yes"])
+    assert result.exit_code and "Supply --alert-email" in result.output
+    assert "init" not in log.read_text()
+
+
+@pytest.mark.parametrize("fresh_config", [False, True])
+def test_redeploy_preserves_unknown_record_field(
+    log: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fresh_config: bool
+) -> None:
+    from importlib.metadata import version
+
+    runner = CliRunner()
+    args = ["deploy", "--yes", "--alert-email", "ops@example.org"]
+    assert runner.invoke(main, args).exit_code == 0
+    record = local_record("alertx")
+    record["alertx_version"] = version("alertx").rsplit(".", 1)[0] + ".999"
+    record["future_setting"] = {"enabled": True}
+    obj = dict(Bucket=record["bucket"], Key="alertx/stack.json")
+    s3 = boto3.client("s3")
+    s3.put_object(**obj, Body=json.dumps(record))
+    if fresh_config:
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "fresh"))
+    result = runner.invoke(main, args)
+    assert result.exit_code == 0, result.exception
+    saved = json.load(s3.get_object(**obj)["Body"])
+    assert saved["future_setting"] == record["future_setting"]
+    assert local_record("alertx") == saved
+
+
+def test_newer_minor_refused_before_reading_record_fields(log: Path) -> None:
+    from importlib.metadata import version
+
+    major, minor, _ = version("alertx").split(".")
+    newer = f"{major}.{int(minor) + 1}.0"
+    s3 = boto3.client("s3")
+    s3.create_bucket(Bucket="future-bucket")
+    s3.put_object(
+        Bucket="future-bucket",
+        Key="alertx/stack.json",
+        Body=json.dumps({"alertx_version": newer, "future_schema": 2}),
+    )
+    result = CliRunner().invoke(
+        main, ["deploy", "--yes", "--state-bucket", "future-bucket"]
+    )
+    assert result.exit_code and f"newer AleRTX {newer}; upgrade AleRTX" in result.output
+    assert "init" not in log.read_text()
+
+
+def test_partial_outputs_saved_after_apply(
+    log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_MISSING_OUTPUT", "function_name")
+    result = CliRunner().invoke(
+        main, ["deploy", "--yes", "--alert-email", "ops@example.org"]
+    )
+    assert result.exit_code == 0, result.exception
+    record = local_record("alertx")
+    assert record["outputs"] == dict(
+        config_table_name="config",
+        state_table_name="state",
+        alert_topic_arn="topic",
+        settings_function_name="settings",
+        settings_alias_arn="arn:aws:lambda:us-east-1:000000000000:function:settings:live",
+    )
+    assert record["last_deploy"]
+    obj = boto3.client("s3").get_object(
+        Bucket=record["bucket"], Key="alertx/stack.json"
+    )
+    assert json.load(obj["Body"]) == record
+
+
+def test_same_name_in_two_accounts_has_separate_records(log: Path) -> None:
+    from alertx.cli.stacks import save
+
+    other = dict(name="alertx", account="other", bucket="other-bucket")
+    save(other)
+    result = CliRunner().invoke(
+        main, ["deploy", "--yes", "--alert-email", "ops@example.org"]
+    )
+    assert result.exit_code == 0, result.output
+    assert records()["other/alertx"] == other
+    assert local_record("alertx")["bucket"] != other["bucket"]
+
+
+def test_adopted_bucket_location_supplies_record_region(log: Path) -> None:
+    chosen_bucket("regional-bucket", "eu-west-1")
+    result = CliRunner().invoke(
+        main,
+        [
+            "deploy",
+            "--yes",
+            "--alert-email",
+            "ops@example.org",
+            "--state-bucket",
+            "regional-bucket",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert local_record("alertx")["region"] == "eu-west-1"
+
+
+def test_state_bucket_conflicts_with_remote_record(log: Path) -> None:
+    account = boto3.client("sts").get_caller_identity()["Account"]
+    s3 = boto3.client("s3")
+    s3.create_bucket(Bucket="existing-bucket")
+    record = dict(
+        account=account, name="alertx", region="us-east-1", bucket="different-bucket"
+    )
+    s3.put_object(
+        Bucket="existing-bucket", Key="alertx/stack.json", Body=json.dumps(record)
+    )
+    result = CliRunner().invoke(
+        main, ["deploy", "--yes", "--state-bucket", "existing-bucket"]
+    )
+    assert (
+        result.exit_code
+        and "State bucket conflicts with its stack record" in result.output
+    )
+    assert "init" not in log.read_text()
+
+
+def test_existing_default_bucket_without_record_requires_adoption(log: Path) -> None:
+    account = boto3.client("sts").get_caller_identity()["Account"]
+    bucket = f"alertx-tfstate-{account}"
+    boto3.client("s3").create_bucket(Bucket=bucket)
+    result = CliRunner().invoke(main, ["deploy", "--yes"])
+    assert (
+        result.exit_code
+        and f"Existing bucket {bucket} has no stack record" in result.output
+    )
+    assert "init" not in log.read_text()
+
+
+@pytest.mark.parametrize(
+    ("constraint", "expected"), [("EU", "eu-west-1"), (None, "us-east-1"), ("eu-south-2", "eu-south-2")]
+)
+def test_both_bucket_region_lookups_name_s3s_legacy_locations_as_regions(
+    constraint: str | None, expected: str
+) -> None:
+    s3 = boto3.client("s3", region_name="us-east-1")
+    with Stubber(s3) as stub:
+        stub.add_response("head_bucket", {}, {"Bucket": "b", "ExpectedBucketOwner": "123456789012"})
+        for _ in range(2):
+            stub.add_response(
+                "get_bucket_location", {"LocationConstraint": constraint} if constraint else {},
+                {"Bucket": "b", "ExpectedBucketOwner": "123456789012"},
+            )
+        session = SimpleNamespace(region_name="us-east-1", client=lambda *_, **__: s3)
+
+        assert storage.location(s3, "b", "123456789012") == expected
+        assert storage.region(session, "b", "123456789012") == expected
+
+
+@pytest.mark.parametrize("key", ["teardown.lock", "teardown.json"])
+def test_deploy_refuses_while_a_teardown_is_in_progress(emulator: Emulator, log: Path, key: str) -> None:
+    flags = ["deploy", "--yes", "--name", "example", "--alert-email", "admin@example.org"]
+    assert CliRunner().invoke(main, flags).exit_code == 0
+    bucket = local_record("example")["bucket"]
+    boto3.client("s3").put_object(Bucket=bucket, Key=f"example/{key}", Body=b"{}")
+    planned = log.read_text().count("plan ")
+
+    result = CliRunner().invoke(main, flags)
+
+    assert result.exit_code == 1, result.output
+    assert "A teardown of stack example is in progress; finish it with `alertx teardown`." in result.output
+    assert log.read_text().count("plan ") == planned
+
+
+def test_deploy_refuses_a_teardown_that_starts_while_it_plans(
+    emulator: Emulator, log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    flags = ["deploy", "--yes", "--name", "example", "--alert-email", "admin@example.org"]
+    assert CliRunner().invoke(main, flags).exit_code == 0
+    bucket = local_record("example")["bucket"]
+    real = terraform.destructive_changes
+
+    def teardown_started(root: Path) -> list[tuple[str, str]]:
+        boto3.client("s3").put_object(Bucket=bucket, Key="example/teardown.lock", Body=b"{}")
+        return real(root)
+
+    monkeypatch.setattr(terraform, "destructive_changes", teardown_started)
+    applied = log.read_text().count("apply ")
+
+    result = CliRunner().invoke(main, flags)
+
+    assert result.exit_code == 1, result.output
+    assert "A teardown of stack example is in progress" in result.output
+    assert log.read_text().count("apply ") == applied
+
+
+class Clock:
+    """A monotonic clock that only moves when deploy sleeps."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    clock = Clock()
+    monkeypatch.setattr(storage, "sleep", clock.sleep, raising=False)
+    monkeypatch.setattr(storage, "monotonic", clock.monotonic, raising=False)
+    return clock
+
+
+# https://docs.aws.amazon.com/AmazonS3/latest/API/ErrorResponses.html#ErrorCodeList
+RELEASING = "A conflicting conditional operation is currently in progress against this resource. Try again."
+CREATE = {"Bucket": "b", "ObjectOwnership": "BucketOwnerEnforced",
+          "CreateBucketConfiguration": {"LocationConstraint": "us-east-2"}}
+WAITING = (
+    "S3 is still releasing the name of the recently deleted state bucket b; retrying (up to 15 min). "
+    "To skip the wait, deploy with `--state-bucket <an existing versioned bucket>`"
+)
+
+
+def test_a_state_bucket_name_s3_is_still_releasing_is_created_once_released(
+    clock: Clock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # S3 queues a deleted bucket's name for deletion; recreating it meanwhile is OperationAborted.
+    # https://repost.aws/knowledge-center/s3-conflicting-conditional-operation
+    s3 = boto3.client("s3", region_name="us-east-2")
+    with Stubber(s3) as stub:
+        for _ in range(3):
+            stub.add_client_error("create_bucket", "OperationAborted", RELEASING, 409, expected_params=CREATE)
+        stub.add_response("create_bucket", {"Location": "/b"}, CREATE)
+
+        storage.create(s3, "b", "us-east-2")
+
+        stub.assert_no_pending_responses()
+    assert capsys.readouterr().err.count(WAITING) == 1
+    assert len(clock.sleeps) == 3 and clock.sleeps == sorted(clock.sleeps) and clock.now < 900
+
+
+def test_a_state_bucket_name_s3_does_not_release_within_15_minutes_is_refused_with_the_way_around(
+    clock: Clock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import click
+
+    s3 = boto3.client("s3", region_name="us-east-2")
+    with Stubber(s3) as stub:
+        for _ in range(40):
+            stub.add_client_error("create_bucket", "OperationAborted", RELEASING, 409, expected_params=CREATE)
+
+        with pytest.raises(click.ClickException) as refused:
+            storage.create(s3, "b", "us-east-2")
+
+    assert clock.now == 900  # the last attempt is at the 15-minute mark, none after
+    assert refused.value.message == (
+        "S3 is still releasing the name of the recently deleted state bucket b after 15 min. "
+        "To skip the wait, deploy with `--state-bucket <an existing versioned bucket>`."
+    )
+    assert capsys.readouterr().err.count(WAITING) == 1
+
+
+def test_a_bucket_of_that_name_owned_by_you_meanwhile_is_not_adopted(clock: Clock) -> None:
+    # Only --state-bucket adopts an existing bucket; deploy never takes one as its own.
+    s3 = boto3.client("s3", region_name="us-east-2")
+    with Stubber(s3) as stub:
+        stub.add_client_error("create_bucket", "OperationAborted", RELEASING, 409, expected_params=CREATE)
+        stub.add_client_error("create_bucket", "BucketAlreadyOwnedByYou", http_status_code=409,
+                              expected_params=CREATE)
+
+        with pytest.raises(ClientError, match="BucketAlreadyOwnedByYou"):
+            storage.create(s3, "b", "us-east-2")
+
+        stub.assert_no_pending_responses()
+
+
+def test_a_deploy_whose_bucket_name_s3_keeps_releasing_creates_nothing(
+    emulator: Emulator, log: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def releasing(**_: Any) -> None:
+        raise ClientError({"Error": {"Code": "OperationAborted", "Message": RELEASING},
+                           "ResponseMetadata": {"HTTPStatusCode": 409}}, "CreateBucket")
+
+    plain = boto3.Session
+
+    def session(*args: Any, **kwargs: Any) -> Any:
+        made = plain(*args, **kwargs)
+        made.events.register("before-call.s3.CreateBucket", releasing)
+        return made
+
+    monkeypatch.setattr(boto3, "Session", session)
+
+    result = CliRunner().invoke(main, ["deploy", "--yes", "--name", "example", "--alert-email", "a@example.org"])
+
+    assert result.exit_code == 1, result.output
+    assert "after 15 min. To skip the wait, deploy with `--state-bucket <an existing versioned bucket>`." in (
+        result.output)
+    monkeypatch.setattr(boto3, "Session", plain)
+    assert not boto3.client("s3").list_buckets()["Buckets"]
+    assert not log.exists() or "plan " not in log.read_text()
+    assert not records()

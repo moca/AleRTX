@@ -1,0 +1,20 @@
+{
+  "g4dn.xlarge": {"VCpuInfo": {"DefaultVCpus": 4}, "SupportedUsageClasses": ["on-demand", "spot"],
+    "GpuInfo": {"Gpus": [{"Name": "T4", "Count": 1, "MemoryInfo": {"SizeInMiB": 16384}}], "TotalGpuMemoryInMiB": 16384}},
+  "g5.xlarge": {"VCpuInfo": {"DefaultVCpus": 4}, "SupportedUsageClasses": ["on-demand", "spot"],
+    "GpuInfo": {"Gpus": [{"Name": "A10G", "Count": 1, "MemoryInfo": {"SizeInMiB": 24576}}], "TotalGpuMemoryInMiB": 24576}},
+  "g6e.xlarge": {"VCpuInfo": {"DefaultVCpus": 4}, "SupportedUsageClasses": ["on-demand", "spot"],
+    "GpuInfo": {"Gpus": [{"Name": "L40S", "Count": 1, "MemoryInfo": {"SizeInMiB": 49152}}], "TotalGpuMemoryInMiB": 49152}},
+  "gr6.4xlarge": {"VCpuInfo": {"DefaultVCpus": 16}, "SupportedUsageClasses": ["on-demand", "spot"],
+    "GpuInfo": {"Gpus": [{"Name": "L4", "Count": 1, "MemoryInfo": {"SizeInMiB": 24576}}], "TotalGpuMemoryInMiB": 24576}},
+  "p5.48xlarge": {"VCpuInfo": {"DefaultVCpus": 192}, "SupportedUsageClasses": ["on-demand", "capacity-block"],
+    "GpuInfo": {"Gpus": [{"Name": "H100", "Count": 8, "MemoryInfo": {"SizeInMiB": 81920}}], "TotalGpuMemoryInMiB": 655360}},
+  "p6e-gb200.36xlarge": {"VCpuInfo": {"DefaultVCpus": 144}, "SupportedUsageClasses": ["capacity-block"],
+    "GpuInfo": {"Gpus": [{"Name": "B200", "Count": 4, "MemoryInfo": {"SizeInMiB": 189471}}], "TotalGpuMemoryInMiB": 757884}},
+  "g6f.xlarge": {"VCpuInfo": {"DefaultVCpus": 4}, "SupportedUsageClasses": ["on-demand", "spot"],
+    "GpuInfo": {"Gpus": [{"Name": "L4", "Count": 0, "LogicalGpuCount": 1, "GpuPartitionSize": 0.125, "MemoryInfo": {"SizeInMiB": 3072}}], "TotalGpuMemoryInMiB": 3072}},
+  "g6.xlarge": {"VCpuInfo": {"DefaultVCpus": 4}, "SupportedUsageClasses": ["on-demand", "spot"],
+    "GpuInfo": {"Gpus": [{"Name": "L4", "Count": 1, "GpuPartitionSize": 1.0, "MemoryInfo": {"SizeInMiB": 24576}}], "TotalGpuMemoryInMiB": 24576}},
+  "g4ad.xlarge": {"SupportedUsageClasses": ["on-demand", "spot"]},
+  "m5.large": {"VCpuInfo": {"DefaultVCpus": 2}, "SupportedUsageClasses": ["on-demand", "spot"]}
+}

@@ -1,0 +1,95 @@
+{
+  "inf1.xlarge": {
+    "InstanceType": "inf1.xlarge",
+    "VCpuInfo": {
+      "DefaultVCpus": 4
+    },
+    "InferenceAcceleratorInfo": {
+      "Accelerators": [
+        {
+          "Name": "Inferentia",
+          "Manufacturer": "AWS",
+          "Count": 1
+        }
+      ]
+    },
+    "NeuronInfo": {
+      "NeuronDevices": [
+        {
+          "Name": "Inferentia",
+          "Count": 1,
+          "CoreInfo": {
+            "Count": 4
+          },
+          "MemoryInfo": {
+            "SizeInMiB": 8192
+          }
+        }
+      ],
+      "TotalNeuronDeviceMemoryInMiB": 8192
+    }
+  },
+  "inf2.xlarge": {
+    "VCpuInfo": {
+      "DefaultVCpus": 4
+    },
+    "NeuronInfo": {
+      "NeuronDevices": [
+        {
+          "Name": "Inferentia2",
+          "Count": 1
+        }
+      ]
+    }
+  },
+  "trn1.32xlarge": {
+    "VCpuInfo": {
+      "DefaultVCpus": 128
+    },
+    "NeuronInfo": {
+      "NeuronDevices": [
+        {
+          "Name": "Trainium",
+          "Count": 16
+        }
+      ]
+    }
+  },
+  "trn2.48xlarge": {
+    "VCpuInfo": {
+      "DefaultVCpus": 192
+    },
+    "NeuronInfo": {
+      "NeuronDevices": [
+        {
+          "Name": "Trainium2",
+          "Count": 16
+        }
+      ]
+    }
+  },
+  "f1.2xlarge": {
+    "VCpuInfo": {
+      "DefaultVCpus": 8
+    },
+    "FpgaInfo": {
+      "Fpgas": [
+        {
+          "Count": 1
+        }
+      ]
+    }
+  },
+  "f2.6xlarge": {
+    "VCpuInfo": {
+      "DefaultVCpus": 24
+    },
+    "FpgaInfo": {
+      "Fpgas": [
+        {
+          "Count": 1
+        }
+      ]
+    }
+  }
+}

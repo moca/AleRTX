@@ -1,0 +1,17 @@
+# Teardown of a deployed stack
+
+← [README](../../README.md) · [Docs index](../README.md)
+
+> Superseded in v2 by [ADR 0014](0014-teardown-in-the-cli.md): `alertx teardown` in the CLI replaces this Bash wizard teardown of v1.
+
+> The grow parts below (grow intents, grown-by tags, cancelling or resizing a user's ODCR, Modify and shrink counts) were removed by [ADR 0011](0011-holds-reach-workloads-through-tags-and-groups.md): AleRTX never changes a reservation it didn't create.
+
+The wizard uses the caller's AWS credentials. Terraform outputs identify the deployed home region, state table and Cycle. Teardown disables the EventBridge schedule, sets Lambda reserved concurrency to zero and waits the function's full timeout before reading Request state or discovering ODCRs. A failed or interrupted quiesce restores the previous concurrency and schedule settings. Declining the plan or reaching EOF also restores both settings. Other stops after the drain leave the stack paused for retry. Report rollback failures and the commands to recover.
+
+Scan the table consistently, including removed Requests. Holds, pending releases and grow intents identify ODCRs directly. Pending Creates identify them through the stack and client-token tags and matching owner, type, count, platform and AZ. Repeat an empty lookup one Probe frequency later. Multiple matches require reconciliation. Request with multiple Candidates items are coordination history. Merge these records with stack-scoped reservation and pre-deploy Probe tag searches in every enabled region and the wizard's pending Probe record. Identify an ODCR by region and ID and show its Request, breadcrumb, or tag-only origin. Describe every ODCR, including ended ones. Two NotFound responses a Probe frequency apart establish absence (ADR 0004).
+
+Collect exact choices before acting. EOF abandons the plan. Unknown answers leave the reservation alive. For a created ODCR recorded in stack state, restoring its prior state means cancelling it. A tag-only created ODCR defaults to leave alive. Deleting it requires typing its exact ID. A leaked pre-deploy Probe offers cancellation. Cancelling a user's ODCR requires naming the lost capacity and typing its exact ID. Restoring removes only the Addition, preserving owner increases and never increasing a reservation already below its original count. Display unresolved Modify and shrink counts. A pending shrink can still be at the higher count. Reuse its saved absolute target (ADR 0007). Before resizing, save the observed count and absolute target on the Request record, conditional on the record still matching the inventory. Keep a local receipt for breadcrumb recovery. An ambiguous observation leaves the ODCR alive and lists both recorded counts. Without a recorded original, restoring removes only the grow tag and prints a manual resize command for the owner.
+
+Show the complete plan and require one explicit approval. Verify each cancellation, resize and tag removal by Describe. An unresolved action leaves the stack and its table available for recovery. Report its ID, region and recovery commands. Only then may an approved teardown destroy the stack. Retained reservations keep their tags and continue billing under the user's management.
+
+Re-applying the stack after teardown resumes its configured Requests, even when retrying a failed destroy. A grow Request may grow the reservation again. To prevent that, remove the Request from tfvars before re-applying.
