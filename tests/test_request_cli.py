@@ -1300,3 +1300,24 @@ def test_rm_warns_when_a_hold_probe_may_already_bill(
     assert "AWS may already bill" in result.output
     assert "alertx status" in result.output and "Remove the Request and keep the Hold? [y/N]" in result.output
     assert result.exit_code != 0
+
+
+@pytest.mark.parametrize("confirmed", ["interactive", "flag"])
+def test_rm_allows_confirmation_when_the_hold_lookup_fails(settings_lambda: SettingsLambda, confirmed: str) -> None:
+    assert alertx("request", "add", "--name", "train", "--candidate", "g5.xlarge:1:us-east-1").exit_code == 0
+
+    def unavailable(event: dict[str, Any], context: Any) -> dict[str, Any]:
+        if event["op"] == "release" and event["preview"]:
+            return {"api": 1, "ok": False, "errors": ["Release not started: lookup timed out"]}
+        return settings.handler(event, context)
+
+    settings_lambda.answer = unavailable
+    args = ["request", "rm", "train"]
+    warning = "Could not check for Holds: AWS may still bill a Hold of train. Check with `alertx status`."
+    declined = CliRunner().invoke(main, args, input="\n")
+    assert warning in declined.output and "Remove the Request and keep the Hold? [y/N]" in declined.output
+    assert declined.exit_code != 0 and "Release not started" not in declined.output
+    result = CliRunner().invoke(main, args + (["--yes"] if confirmed == "flag" else []), input="yes\n")
+    assert result.exit_code == 0 and warning in result.output.partition("Removed train")[0]
+    assert "Removed train" in result.output and "Release not started" not in result.output
+    assert ("[y/N]" in result.output) == (confirmed == "interactive")

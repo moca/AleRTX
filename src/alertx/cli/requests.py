@@ -622,8 +622,14 @@ def rm(stack: str | None, name: str, yes: bool, op_id: uuid.UUID | None, based_o
 
     session, found, alias, version, before = read_named(stack, name, based_on)
 
-    preview = asked(session, found, alias, "release", name=name, preview=True)
-    holds = preview["holds"]
+    try:
+        preview = asked(session, found, alias, "release", name=name, preview=True)
+    except click.ClickException:
+        preview = {}
+    lookup_failed = "pending_hold_probes" not in preview
+    if lookup_failed:
+        click.echo(f"Could not check for Holds: AWS may still bill a Hold of {name}. Check with `alertx status`.")
+    holds = preview.get("holds", [])
     pending = preview.get("pending_hold_probes", [])
     prompt = f"Remove {summary(before, 0)}?"
     if holds:
@@ -634,7 +640,7 @@ def rm(stack: str | None, name: str, yes: bool, op_id: uuid.UUID | None, based_o
         detail = work.get("reservation") or "a Probe to settle"
         click.echo(f"AWS may already bill a reservation for {name} ({work['candidate']}: {detail}). "
                    "A Cycle can still save it as a Hold. Check `alertx status` after removal and release any Hold.")
-    if holds or pending:
+    if holds or pending or lookup_failed:
         prompt = f"{summary(before, 0)}\nRemove the Request and keep the Hold?"
     if not yes:
         click.confirm(prompt, abort=True)
