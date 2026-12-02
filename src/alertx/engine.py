@@ -1734,6 +1734,20 @@ def _reconciled(state: RequestState, reading: ReservationReading) -> RequestStat
     return state
 
 
+def growth_target(hold: Hold, request: Request | None, held: int) -> int | None:
+    """The count a Cycle would grow the partial ``hold`` of ``held`` instances to, with
+    ``request`` as configured now (None: the Request no longer runs): the smaller of the Hold's
+    original target and the current one, as ``_grown`` caps it; None if it would not grow it
+    (``_grows``), or if a saved floor above that cap leaves the Hold only read."""
+    if not _grows(hold, request):
+        return None
+    assert request is not None
+    wanted = min(hold.request.wanted, request.instance_count)
+    if hold.modify_floor is not None and hold.modify_floor > wanted:
+        return None
+    return wanted if wanted > held else None
+
+
 def _grows(hold: Hold, request: Request | None) -> bool:
     """Whether AleRTX may grow ``hold`` with ``request`` as configured now (None: the Request no
     longer runs): a partial hold Request for the same instance type in the same region, and

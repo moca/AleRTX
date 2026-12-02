@@ -683,6 +683,31 @@ def test_status_says_a_partial_hold_may_grow(world: World, settings_lambda: Sett
     assert json.loads(alertx("status", "--json").output)["holds"][0]["full_count"] == 4
 
 
+@pytest.mark.parametrize(("edit", "said", "full"), [
+    (("--candidate", "g4dn.xlarge:2:us-east-1:use1-az1:partial"), "", None),
+    (("--candidate", "g4dn.xlarge:3:us-east-1:use1-az1:partial"), " (2 of 3 instances, may grow)", 3),
+    (("--candidate", "g4dn.xlarge:4:us-east-1:use1-az1:full"), "", None),
+    (("--candidate", "g4dn.xlarge:4:us-east-1:use1-az2:partial"), "", None),
+], ids=["target-2", "target-3", "not-partial", "other-az"])
+def test_status_says_a_partial_hold_may_grow_only_as_the_cycle_would_grow_it_now(
+    world: World, settings_lambda: SettingsLambda, edit: tuple[str, ...], said: str, full: int | None
+) -> None:
+    world.faults.no_capacity("g4dn.xlarge", "use1-az1", count=4, cycles=[world.cycle])
+    added = alertx("request", "add", "--name", "training", "--mode", "hold",
+                   "--candidate", "g4dn.xlarge:4:us-east-1:use1-az1:partial")
+    assert added.exit_code == 0, added.output
+    world.run_cycle()
+    [reservation] = states(world)
+    edited = alertx("request", "edit", "training", *edit, "--yes")
+    assert edited.exit_code == 0, edited.output
+
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert f"Hold {reservation} active{said}: open-ended;" in shown.output, shown.output
+    assert json.loads(alertx("status", "--json").output)["holds"][0]["full_count"] == full
+
+
 def test_status_warns_that_an_unsettled_hold_probe_may_already_bill(world: World, settings_lambda: SettingsLambda) -> None:
     world.faults.reply_lost("CreateCapacityReservation", cycles=[world.cycle])
     added = alertx("request", "add", "--name", "training", "--mode", "hold", "--candidate", "g4dn.xlarge:1:us-east-1")

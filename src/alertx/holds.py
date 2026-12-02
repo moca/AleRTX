@@ -22,9 +22,10 @@ from typing import Any, TypedDict
 import boto3
 
 from alertx.aws import CLIENT_CONFIG, Boto3Aws
-from alertx.config import STACK_TAG, Config, display_key
+from alertx.config import STACK_TAG, Config, Request, display_key
 from alertx.engine import (
-    RELEASE_CLEANUP_SECONDS, Hold, LeaseUnknown, ReleaseOutcome, RequestState, join_command, release_hold,
+    RELEASE_CLEANUP_SECONDS, Hold, LeaseUnknown, ReleaseOutcome, RequestState, growth_target, join_command,
+    release_hold,
 )
 from alertx.notifier import SnsNotifier
 from alertx.ports import ReservationReading, ReservationState
@@ -117,7 +118,8 @@ class DescribedHold(TypedDict):
     used: int | None
     this_stack: bool | None
     full_count: int | None
-    """A partial Hold of fewer than its Request's count: that count, which it may grow to; else None."""
+    """The count a Cycle would grow this partial Hold to with its Candidate as configured now
+    (``alertx.engine.growth_target``); None if it would not grow it."""
     groups: list[DescribedGroup]
     """Its Request's Capacity Reservation groups, as the Hold's Request names them."""
     join_error: str
@@ -175,8 +177,9 @@ def _generations(store: DynamoStateStore, document: Document, name: str | None) 
 
 
 def _described(aws: Boto3Aws, generation: Generation, key: str, hold: Hold, deadline: float,
-               now: datetime) -> DescribedHold:
-    """A Hold with what EC2 reports of it now."""
+               now: datetime, config: Config) -> DescribedHold:
+    """A Hold with what EC2 reports of it now; ``config``: the Requests as a Cycle runs them
+    now, which decide whether it may grow."""
     held = hold.request
     admit(deadline)
     try:
@@ -198,10 +201,16 @@ def _described(aws: Boto3Aws, generation: Generation, key: str, hold: Hold, dead
         "total": reading.total_instance_count if reading else None,
         "used": reading.total_instance_count - reading.available_instance_count if reading else None,
         "this_stack": reading.tags.get(STACK_TAG) == os.environ["ALERTX_STACK"] if reading else None,
-        "full_count": held.wanted if held.partial and held.wanted > (reading.total_instance_count if reading
-                                                                     else held.instance_count) else None,
+        # As far as a Cycle would grow it now: the current Candidate may have changed.
+        "full_count": growth_target(hold, _configured(config, key),
+                                    reading.total_instance_count if reading else held.instance_count),
         "groups": _groups(hold, reading, now), "join_error": hold.join_error,
     }
+
+
+def _configured(config: Config, key: str) -> Request | None:
+    """The Candidate ``key`` as a Cycle runs it now; None: it no longer runs."""
+    return next((request for request in config.requests if request.name == key), None)
 
 
 def _groups(hold: Hold, reading: ReservationReading | None, now: datetime) -> list[DescribedGroup]:
@@ -247,7 +256,8 @@ def release(dynamodb: Any, document: Document, event: dict[str, Any], now: datet
     found = _generations(_store(Admitted(client, deadline)), document, name)
     aws = _aws()
     holds = [(g, key, hold) for g in found for key, hold in g.holds() if reservation in (None, hold.reservation_id)]
-    described = [_described(aws, g, key, hold, deadline, now) for g, key, hold in holds]
+    config = _config(document.requests)
+    described = [_described(aws, g, key, hold, deadline, now, config) for g, key, hold in holds]
     if event.get("preview") is True:
         return {"holds": described, **document.said()}
     if expected is not None and [hold.reservation_id for _, _, hold in holds] != [expected]:
@@ -258,7 +268,7 @@ def release(dynamodb: Any, document: Document, event: dict[str, Any], now: datet
     stack = os.environ["ALERTX_STACK"]
     notifier = SnsNotifier(boto3.client("sns", config=CLIENT_CONFIG), os.environ["ALERTX_TOPIC_ARN"])
     try:
-        result = release_hold(_config(document.requests), key, hold.reservation_id, now, aws, _store(client), notifier,
+        result = release_hold(config, key, hold.reservation_id, now, aws, _store(client), notifier,
                               deadline=deadline)
     except LeaseUnknown as exc:
         raise RuntimeError(f"whether this release took Request {generation.name}'s Lease is unknown ({exc}), "
@@ -331,6 +341,6 @@ def status(dynamodb: Any, document: Document, event: dict[str, Any], now: dateti
     wanted |= {(hold.request.region, hold.request.instance_type) for _, _, hold in holds}
     answer["stack"] |= {"account": aws.account_id(), "region": boto3.session.Session().region_name}
     return answer | {
-        "holds": [_described(aws, g, key, hold, deadline, now) for g, key, hold in holds],
+        "holds": [_described(aws, g, key, hold, deadline, now, config) for g, key, hold in holds],
         "quota": free_quota(aws, wanted),
     }
