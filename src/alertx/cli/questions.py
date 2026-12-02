@@ -137,7 +137,8 @@ class Question(Enum):
     )
     MODE = (
         "mode", "Mode",
-        "notify: AleRTX emails you an Alert when it finds capacity. "
+        "notify: AleRTX emails you an Alert when it finds capacity, "
+        "but a repeat find after the Cooldown sends no new email. "
         "hold: AleRTX also keeps the capacity for you as a Hold, which you pay for.",
     )
     END = (

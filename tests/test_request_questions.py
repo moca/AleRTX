@@ -1357,6 +1357,15 @@ def test_the_hold_end_help_says_billing_lasts_until_the_reservation_ends(monkeyp
     assert "open bills until you run alertx release and the cancel succeeds." in help
 
 
+def test_the_mode_help_says_a_repeat_notify_find_sends_no_new_email() -> None:
+    help = explanation(questions.Question.MODE)
+
+    assert help.startswith(
+        "notify: AleRTX emails you an Alert when it finds capacity, "
+        "but a repeat find after the Cooldown sends no new email. "
+    )
+
+
 def test_the_cost_before_the_save_is_not_called_worst_case_as_it_leaves_out_cancellation_delays(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
