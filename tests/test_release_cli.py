@@ -904,6 +904,39 @@ def test_status_says_unknown_and_goes_on_when_the_subscriptions_cannot_be_read(
     assert json.loads(raw.output)["alert_email"]["state"] == "unknown"
 
 
+def test_a_failed_identity_read_after_the_settings_lambda_answered_still_shows_the_holds(
+    world: World, cli_faults: FaultLayer, settings_lambda: SettingsLambda
+) -> None:
+    reservation = holding(world)
+    before = len(settings_lambda.calls)
+    cli_faults.error("GetCallerIdentity", "ExpiredToken", cycles=[0],
+                     when=lambda _: len(settings_lambda.calls) > before)
+
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert f"Hold {reservation} active: open-ended;" in shown.output and f"{reservation}  training" in shown.output
+
+
+def test_an_unreadable_stack_registry_gives_the_bare_release_command(
+    world: World, settings_lambda: SettingsLambda, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reservation = holding(world)
+    real, before = stacks.records, len(settings_lambda.calls)
+
+    def records() -> dict[str, Any]:  # readable to find the stack, then not
+        if len(settings_lambda.calls) > before:
+            raise OSError("stacks.json is gone")
+        return real()
+
+    monkeypatch.setattr(stacks, "records", records)
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert f"Hold {reservation} active: open-ended; AWS bills until it ends the reservation. To end it: " \
+           "alertx release training\n" in shown.output
+
+
 def operator_policy() -> list[dict[str, Any]]:
     """The operator policy docs/safety.md gives, under "An operator policy"."""
     from pathlib import Path

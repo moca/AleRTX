@@ -1155,3 +1155,30 @@ def test_with_two_stacks_the_warning_names_the_stack_to_deploy(log: Path, monkey
 
     assert result.exit_code == 0, result.output
     assert UNCONFIRMED.replace("alertx deploy", "alertx deploy --stack alertx") + "\n" in result.output
+
+
+def test_a_failed_identity_read_after_the_apply_does_not_fail_the_deploy(
+    log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pending_alert_email(monkeypatch, faults=(faults := FaultLayer()))
+    faults.edit_response("ListSubscriptionsByTopic", confirmed, cycles=[0])
+    faults.error("GetCallerIdentity", "ExpiredToken", cycles=[0],
+                 when=lambda _: log.exists() and "apply " in log.read_text())
+
+    result = CliRunner().invoke(main, ["deploy", "--yes", "--alert-email", "ops@example.org"])
+
+    assert result.exit_code == 0, result.output
+    assert "run: alertx request add\n" in result.output
+
+
+def test_a_failed_identity_read_after_the_apply_gives_the_bare_deploy_command(
+    log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pending_alert_email(monkeypatch, faults=(faults := FaultLayer()))
+    faults.error("GetCallerIdentity", "ExpiredToken", cycles=[0],
+                 when=lambda _: log.exists() and "apply " in log.read_text())
+
+    result = CliRunner().invoke(main, ["deploy", "--yes", "--alert-email", "ops@example.org"])
+
+    assert result.exit_code == 0, result.output
+    assert UNCONFIRMED + "\n" in result.output

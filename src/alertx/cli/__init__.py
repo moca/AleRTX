@@ -216,8 +216,9 @@ def _check_alert_email(session: Any, stack: stacks.Stack, configured: str | None
         click.echo(f"Alert email: AWS sent the confirmation email to {configured}.")
         return
     email = alert_email.read(session, stack, configured)
-    if (line := email.line(f"alertx deploy{stacks.selector(session, stack.name)}")) is None:
-        return
+    if email.line("alertx deploy") is None:
+        return  # nothing to say: no need of the --stack hint
+    line = email.line(f"alertx deploy{stacks.selector(stack.account, stack.name)}")
     click.secho(line, bold=email.state == "pending")
     if email.state != "pending" or yes:
         return

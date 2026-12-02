@@ -215,7 +215,7 @@ def status(stack: str | None, as_json: bool) -> None:
         click.echo(json.dumps(answer, indent=2))
         return
     about = answer["stack"]
-    selector = stacks.selector(session, found.name)
+    selector = stacks.selector(found.account, found.name)
     probed = any(c["last_probe"] for row in answer["requests"] for c in row["candidates"])
     last = (f", last Probe {about['last_probe']}" if about["last_probe"]
             else ", last Probe time unknown" if probed else ", no Probe yet")

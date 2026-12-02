@@ -31,25 +31,29 @@ def check_account(record: dict[str, Any], account: str) -> None:
         )
 
 
+def _names(known: dict[str, Any], account: str) -> list[str]:
+    """The stacks this machine records for ``account``, with those from before account keys."""
+    return [key.split("/", 1)[-1] for key in known if key.startswith(f"{account}/") or "/" not in key]
+
+
 def default_name(session: Any, region: str | None) -> str:
     known = records()
     if not known:
         return "alertx"
     account = session.client("sts", region_name=region).get_caller_identity()["Account"]
-    names = [
-        key.split("/", 1)[-1]
-        for key in known
-        if key.startswith(f"{account}/") or "/" not in key
-    ]
+    names = _names(known, account)
     return str(names[0]) if len(names) == 1 else "alertx"
 
 
-def selector(session: Any, name: str) -> str:
-    """The ``--stack`` option a command needs to reach stack ``name``: none if it is the only
-    stack this machine records for the account (or, with none recorded, the default one)."""
-    known = records()
-    account = session.client("sts").get_caller_identity()["Account"] if known else None
-    names = {key.split("/", 1)[-1] for key in known if key.startswith(f"{account}/") or "/" not in key}
+def selector(account: str, name: str) -> str:
+    """The ``--stack`` option a command needs to reach stack ``name`` of ``account`` (the one
+    already resolved: no AWS call): none if it is the only stack this machine records for the
+    account (or, with none recorded, the default one). Only a hint: if the records cannot be
+    read, the bare command."""
+    try:
+        names = set(_names(records(), account))
+    except Exception:  # an optional hint never fails the command that shows it
+        return ""
     return "" if names == {name} or (not names and name == "alertx") else f" --stack {name}"
 
 
