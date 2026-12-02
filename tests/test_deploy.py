@@ -1035,9 +1035,41 @@ def test_a_first_deploy_with_no_default_region_and_yes_names_the_flag(
     result = CliRunner().invoke(main, ["deploy", "--yes", "--alert-email", "ops@example.org"])
 
     assert result.exit_code, result.output
-    assert "--home-region" in result.output and "AWS_REGION" in result.output
+    # The pinned SDK reads AWS_DEFAULT_REGION for a session's region, not AWS_REGION.
+    assert "--home-region" in result.output and "AWS_DEFAULT_REGION" in result.output
     assert "malformed" not in result.output
     assert not boto3.client("s3", region_name="us-east-1").list_buckets()["Buckets"]
+
+
+def test_a_second_machine_with_no_default_region_finds_the_region_in_the_default_bucket(
+    log: Path, no_default_region: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    args = ["deploy", "--yes", "--name", "team"]
+    first = CliRunner().invoke(main, args + ["--alert-email", "ops@example.org", "--home-region", "eu-west-1"])
+    assert first.exit_code == 0, first.output
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "second"))
+
+    second = CliRunner().invoke(main, args)
+
+    assert second.exit_code == 0, (second.output, second.exception)
+    assert "Region eu-west-1" in second.output
+    assert local_record("team")["region"] == "eu-west-1"
+
+
+def test_a_second_machine_with_no_default_region_finds_the_region_in_the_chosen_bucket(
+    log: Path, no_default_region: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    chosen_bucket("regional-bucket", "eu-west-1")
+    args = ["deploy", "--yes", "--state-bucket", "regional-bucket"]
+    first = CliRunner().invoke(main, args + ["--alert-email", "ops@example.org", "--home-region", "eu-west-1"])
+    assert first.exit_code == 0, first.output
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "second"))
+
+    second = CliRunner().invoke(main, args)
+
+    assert second.exit_code == 0, (second.output, second.exception)
+    assert "Region eu-west-1" in second.output
+    assert local_record("alertx")["region"] == "eu-west-1"
 
 
 def test_an_interactive_deploy_explains_each_question_once_just_above_it(
