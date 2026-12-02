@@ -210,10 +210,12 @@ def _deploy(
 
 def _check_alert_email(session: Any, stack: stacks.Stack, configured: str | None, yes: bool,
                        subscribing: bool) -> None:
-    """After a successful apply: warn while the configured alert email is unconfirmed, as SNS
-    delivers no Alert to it meanwhile, and offer to send its confirmation again (not with
-    --yes). An apply that just subscribed it has just sent one: no offer then. A failed read
-    or resend, or the end of input at the offer, is said, never raised: the apply succeeded."""
+    """After a successful apply: warn while the configured alert email is unconfirmed or
+    missing, as SNS delivers no Alert to it meanwhile, and offer to subscribe it, which sends
+    its confirmation email (not with --yes). SNS deletes an unconfirmed subscription after 48
+    hours, and Terraform need not re-create it: deploy subscribes it itself. An apply that
+    just subscribed it has just sent one: no offer then. A failed read or Subscribe, or the
+    end of input at the offer, is said, never raised: the apply succeeded."""
     if subscribing and configured:
         click.echo(f"Alert email: AWS sent the confirmation email to {configured}.")
         return
@@ -221,11 +223,15 @@ def _check_alert_email(session: Any, stack: stacks.Stack, configured: str | None
     if email.line("alertx deploy") is None:
         return  # nothing to say: no need of the --stack hint
     line = email.line(f"alertx deploy{stacks.selector(stack.account, stack.name)}")
-    click.secho(line, bold=email.state == "pending")
-    if email.state != "pending" or yes:
+    click.secho(line, bold=email.state in OFFERED)
+    if email.state not in OFFERED or yes:
         return
+    missing = email.state == "missing"
+    not_sent = "The alert email was not subscribed" if missing else "The confirmation email was not sent again"
+    question = (f"Subscribe {email.email} to the alert topic? AWS sends a confirmation email." if missing
+                else "Send the confirmation email again?")
     try:
-        again = click.confirm("Send the confirmation email again?", default=True)
+        again = click.confirm(question, default=True)
     except click.Abort:  # the end of input: this prompt is optional, so it declines
         click.echo()
         again = False
@@ -238,19 +244,27 @@ def _check_alert_email(session: Any, stack: stacks.Stack, configured: str | None
         with bucket.deploy_lock(s3, stack.bucket, stack.name, stack.arn):
             current = bucket.read(s3, stack.bucket, f"{stack.name}/terraform.tfvars.json").get("alert_email")
             if current != email.email:
-                click.echo(f"The confirmation email was not sent again: another deploy has since changed the alert "
-                           f"email to {current or 'none'}. To send it again: alertx deploy{stacks.selector(stack.account, stack.name)}")
+                click.echo(f"{not_sent}: another deploy has since changed the alert "
+                           f"email to {current or 'none'}. To {'subscribe it' if missing else 'send it again'}: "
+                           f"alertx deploy{stacks.selector(stack.account, stack.name)}")
                 return
             email = alert_email.read(session, stack, current)
-            if email.state != "pending":
-                click.echo(f"The confirmation email was not sent again: {current} is no longer pending "
+            if email.state not in OFFERED:
+                click.echo(f"{not_sent}: {current} is no longer {'missing' if missing else 'pending'} "
                            f"({email.state}{f': {email.reason}' if email.reason else ''}).")
                 return
             alert_email.resend(session, stack, email)
     except (BotoCoreError, ClientError, click.ClickException) as exc:
-        click.echo(f"The confirmation email was not sent again: {exc.format_message() if isinstance(exc, click.ClickException) else exc}")
+        click.echo(f"{not_sent}: {exc.format_message() if isinstance(exc, click.ClickException) else exc}")
         return
-    click.echo(f"Confirmation email sent again to {email.email}.")
+    if email.state == "missing":
+        click.echo(f"Subscribed {email.email} to the alert topic: AWS sent the confirmation email.")
+    else:
+        click.echo(f"Confirmation email sent again to {email.email}.")
+
+
+OFFERED = ("pending", "missing")
+"""The alert email states that deploy offers to subscribe: SNS sends a confirmation email."""
 
 
 main.add_command(request)

@@ -7,8 +7,9 @@ stack's topic with protocol ``email`` (terraform/main.tf). Only that subscriptio
 address that is still pending, or another endpoint someone added, is not the alert email.
 
 AWS keeps an email subscription ``PendingConfirmation`` until its link is clicked. Its token
-lasts about 2 to 3 days. A Subscribe with the same topic, protocol and endpoint sends a new
-confirmation email for a pending subscription.
+is valid for 2 days, and SNS deletes an unconfirmed subscription after 48 hours: a forgotten
+address ends ``missing``. A Subscribe with the same topic, protocol and endpoint sends a new
+confirmation email, for a pending subscription or a missing one.
 """
 
 import json
@@ -134,8 +135,8 @@ def read(session: Any, stack: stacks.Stack, email: str | None) -> AlertEmail:
 
 
 def resend(session: Any, stack: stacks.Stack, email: AlertEmail) -> None:
-    """Ask SNS to send the confirmation email again to the configured address: Subscribe with
-    the stack's topic, protocol ``email`` and that endpoint (``sns:Subscribe``)."""
-    assert email.state == "pending" and email.email
+    """Subscribe the configured address, pending or missing, so that SNS sends it a
+    confirmation email: the stack's topic, protocol ``email`` and that endpoint (``sns:Subscribe``)."""
+    assert email.state in ("pending", "missing") and email.email
     session.client("sns", region_name=stack.region).subscribe(
         TopicArn=email.topic, Protocol=PROTOCOL, Endpoint=email.email)

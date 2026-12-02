@@ -1244,3 +1244,49 @@ def test_a_resend_while_another_deploy_holds_the_lock_sends_nothing(log: Path, m
     assert result.exit_code == 0, result.output
     assert subscribes == []
     assert "The confirmation email was not sent again: Deploy in progress." in result.output
+
+
+MISSING = ("Alert email: ops@example.org is not subscribed to the alert topic, so no Alert reaches it. "
+           "To subscribe it again: alertx deploy")
+SUBSCRIBE = "Subscribe ops@example.org to the alert topic? AWS sends a confirmation email. [Y/n]"
+
+
+def test_an_interactive_deploy_offers_to_subscribe_a_missing_alert_email_and_yes_subscribes_once(
+    log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    subscribes = pending_alert_email(monkeypatch, "other@example.org")  # AWS deleted ops@ after 48 hours
+
+    result = CliRunner().invoke(main, ["deploy", "--alert-email", "ops@example.org"], input=INTERACTIVE + "Y\n")
+
+    assert result.exit_code == 0, result.output
+    assert MISSING + "\n" in result.output
+    assert SUBSCRIBE + ": Y\n" in result.output
+    assert [(s["Protocol"], s["Endpoint"]) for s in subscribes] == [("email", "ops@example.org")]
+    assert subscribes[0]["TopicArn"].endswith(":alertx-alerts")
+    assert "Subscribed ops@example.org to the alert topic: AWS sent the confirmation email.\n" in result.output
+
+
+def test_deploy_with_yes_warns_of_a_missing_alert_email_and_subscribes_nothing(
+    log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    subscribes = pending_alert_email(monkeypatch, "other@example.org")
+
+    result = CliRunner().invoke(main, ["deploy", "--yes", "--alert-email", "ops@example.org"])
+
+    assert result.exit_code == 0, result.output
+    assert MISSING + "\n" in result.output
+    assert "Subscribe ops@example.org" not in result.output
+    assert subscribes == []
+
+
+def test_an_interactive_deploy_declining_to_subscribe_a_missing_alert_email_subscribes_nothing(
+    log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    subscribes = pending_alert_email(monkeypatch, "other@example.org")
+
+    result = CliRunner().invoke(main, ["deploy", "--alert-email", "ops@example.org"], input=INTERACTIVE + "n\n")
+
+    assert result.exit_code == 0, result.output
+    assert MISSING + "\n" in result.output
+    assert SUBSCRIBE + ": n\n" in result.output
+    assert subscribes == []
