@@ -86,9 +86,6 @@ def settings_lambda(world: World, monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
             settings_alias_arn=ALIAS.format(account=account),
         ),
     ))
-    # The saved settings, as deploy writes them: the only source of the alert email for status.
-    boto3.client("s3").put_object(Bucket=bucket, Key="alertx/terraform.tfvars.json",
-                                  Body=json.dumps({"name": "alertx", "alert_email": "ops@example.org"}).encode())
     routed = SettingsLambda()
     plain = boto3.Session
 

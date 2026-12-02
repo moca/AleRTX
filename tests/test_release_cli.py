@@ -768,7 +768,7 @@ UNCONFIRMED = ("Alert email: not confirmed. AWS does not deliver Alerts to this 
 
 
 def test_status_warns_near_the_top_that_the_alert_email_is_not_confirmed(
-    world: World, settings_lambda: SettingsLambda
+    world: World, cli_faults: FaultLayer
 ) -> None:
     boto3.client("sns").subscribe(TopicArn=world.topic_arn, Protocol="email", Endpoint="ops@example.org")
 
@@ -780,7 +780,11 @@ def test_status_warns_near_the_top_that_the_alert_email_is_not_confirmed(
 
 @pytest.fixture
 def cli_faults(settings_lambda: SettingsLambda, monkeypatch: pytest.MonkeyPatch) -> FaultLayer:
-    """The fault layer on the CLI's own sessions: its rules apply with ``cycles=[0]``."""
+    """The fault layer on the CLI's own sessions: its rules apply with ``cycles=[0]``; and the
+    saved settings as deploy writes them, which name the alert email ops@example.org."""
+    [record] = stacks.records().values()
+    boto3.client("s3").put_object(Bucket=record["bucket"], Key="alertx/terraform.tfvars.json",
+                                  Body=json.dumps({"name": "alertx", "alert_email": "ops@example.org"}).encode())
     layer, made = FaultLayer(), boto3.Session
     layer.cycle = 0
 
@@ -1032,6 +1036,10 @@ def test_the_documented_operator_policy_allows_every_call_status_makes(
 
     monkeypatch.setattr(boto3, "Session", session)
     boto3.client("sns").subscribe(TopicArn=world.topic_arn, Protocol="email", Endpoint="ops@example.org")
+    bucket = f"alertx-tfstate-{boto3.client('sts').get_caller_identity()['Account']}"
+    # The saved settings, with the s3:GetObject on them that safety.md says to add for the address.
+    made().client("s3").put_object(Bucket=bucket, Key="alertx/terraform.tfvars.json",
+                                   Body=json.dumps({"alert_email": "ops@example.org"}).encode())
 
     shown = alertx("status")
     allowed = {action.replace("lambda:InvokeFunction", "lambda:Invoke")
