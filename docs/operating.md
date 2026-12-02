@@ -87,7 +87,7 @@ Alert email: not confirmed. Alerts are not delivered until you click Confirm sub
 Requests:
   g6e-notify (notify, Request id 2): searching
     1. g6e-notify/g6e.xlarge@us-east-1: not probed yet
-  training (hold, Request id 1): finished, Hold cr-0123456789abcdef0 active (billed until 2026-11-29T03:26:00+00:00)
+  training (hold, Request id 1): finished, Hold cr-0123456789abcdef0 active: scheduled to end 2026-11-29T03:26:00+00:00; AWS bills until it ends the reservation
     1. training/g4dn.xlarge@us-east-1: available at 2026-11-28T19:26:00+00:00
 
 Holds:
@@ -99,13 +99,18 @@ Free On-Demand vCPU quota:
   us-east-1 Running On-Demand G and VT instances (RunningOnDemandGAndVTInstances): 60 of 64 free
 ```
 
-A hold Request is finished when it gets its Hold: AleRTX does not search for it again. Its line says whether the Hold still bills:
+A hold Request is finished when it gets its Hold: AleRTX does not search for it again. Its line says whether the Hold may still bill:
 
-- `finished, Hold cr-… active (billed until <end>)`: the Hold has an end, in UTC.
-- `finished, Hold cr-… active (open-ended: billed until you run alertx release <name>)`: the Hold has no end, so AWS bills it until you release it.
+- `finished, Hold cr-… active: scheduled to end <end>; AWS bills until it ends the reservation`: the Hold has a Hold end, in UTC. Billing stops when AWS ends the reservation, up to about an hour after the Hold end.
+- `finished, Hold cr-… active: open-ended; AWS bills it until you run alertx release <name>`: the Hold has no end, so AWS bills it until you release it. With two or more Holds under the name, the command is `alertx release --reservation <id>`. When the account has more than one stack, it also has `--stack <stack>`.
+- `active (<n> of <N> instances, may grow)`: a partial Hold. AleRTX may grow it to the full count, and AWS then bills each instance that it adds.
+- `may still bill (AWS state not read)`: the CLI could not read the reservation from EC2. Run `alertx status` again.
+- `release started: may still bill until AWS ends it`: `alertx release` sent the cancel, and the next Cycle checks it.
 - `finished, Hold ended`: the Hold is no longer billed.
 
-The `Alert email` line appears only when there is something to say. `not confirmed` means that AWS drops every Alert until you confirm the subscription. The link in the email lasts about 2 to 3 days. `alertx deploy` offers to send it again. `Alert email: unknown (<reason>)` means that the CLI could not read the subscriptions, for example without `sns:ListSubscriptionsByTopic`. The rest of the status is shown in both cases.
+`A hold Probe is not settled yet: AWS may already bill a reservation for <name>` appears below the Holds. A Create was sent, but AleRTX has not seen its result yet. The reservation can exist in AWS before it is under Holds. Run `alertx status` again after the next Cycle.
+
+The `Alert email` line is about the configured alert email only, and appears only when there is something to say. Other subscriptions on the topic do not count. `not confirmed` means that AWS drops every Alert until you confirm the subscription. The link in the email lasts about 2 to 3 days. `alertx deploy` offers to send it again. `Alert email: <address> is not subscribed to the alert topic` means that no Alert reaches it: run `alertx deploy` to subscribe it again. `Alert email: unknown (<reason>)` means that the CLI could not read the subscriptions, for example without `sns:ListSubscriptionsByTopic`. The rest of the status is shown in all cases. `Other subscriptions on the topic: <n>` counts the other endpoints, such as an old address that is still pending. With no alert email configured, status says nothing of it.
 
 ## `alertx request ls`
 

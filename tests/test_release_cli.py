@@ -836,3 +836,41 @@ def test_status_says_unknown_and_goes_on_when_the_subscriptions_cannot_be_read(
     assert shown.output.splitlines()[1] == "Alert email: unknown (AuthorizationError: Scripted by the fault layer.)"
     assert "No Holds.\n" in shown.output
     assert json.loads(raw.output)["alert_email"]["state"] == "unknown"
+
+
+def operator_policy() -> list[dict[str, Any]]:
+    """The operator policy docs/safety.md gives, under "An operator policy"."""
+    from pathlib import Path
+
+    page = (Path(__file__).parent.parent / "docs" / "safety.md").read_text()
+    section = page.split("### An operator policy", 1)[1]
+    return list(json.loads(section.split("```json\n", 1)[1].split("```", 1)[0])["Statement"])
+
+
+def test_the_documented_operator_policy_allows_every_call_status_makes(
+    world: World, settings_lambda: SettingsLambda, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from test_request_cli import remote_record
+
+    remote_record(world)
+    (stacks.directory("config") / "stacks.json").unlink()  # a second machine: it asks S3 for the region
+    calls: set[str] = set()
+    made = boto3.Session
+
+    def session(*args: Any, **kwargs: Any) -> Any:
+        new = made(*args, **kwargs)
+        new.events.register("provide-client-params", lambda model, **_: calls.add(
+            f"{model.service_model.signing_name}:{model.name}"))
+        return new
+
+    monkeypatch.setattr(boto3, "Session", session)
+    boto3.client("sns").subscribe(TopicArn=world.topic_arn, Protocol="email", Endpoint="ops@example.org")
+
+    shown = alertx("status")
+    allowed = {action.replace("lambda:InvokeFunction", "lambda:Invoke")
+               for s in operator_policy() for action in ([s["Action"]] if isinstance(s["Action"], str) else s["Action"])}
+
+    assert shown.exit_code == 0 and "Alert email: not confirmed" in shown.output, shown.output
+    assert calls - {"sts:GetCallerIdentity"} == allowed  # GetCallerIdentity needs no permission
+    [read] = [s for s in operator_policy() if s["Sid"] == "ReadTheAlertEmail"]
+    assert read["Resource"].endswith(":alertx-alerts")  # the stack's topic, as terraform/main.tf names it

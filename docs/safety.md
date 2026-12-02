@@ -116,7 +116,7 @@ The trade-off: someone with your operator login can now cancel the Holds of this
 
 ### An operator policy
 
-Managing Requests, `alertx status` and `alertx release` need the right to invoke the alias. With that right, a login can cancel the Holds of this stack. The CLI also reads your identity (`sts:GetCallerIdentity` needs no permission). It reads the stack record in the state bucket by its key, and never lists the bucket. It takes the region of the bucket from the record of the stack on your machine, if `alertx deploy` ran there. Otherwise it asks S3 (`s3:GetBucketLocation`). `alertx status` also reads the subscriptions of the alert topic (`sns:ListSubscriptionsByTopic`), to warn when the alert email is not confirmed. Without that right, it says `Alert email: unknown`:
+Managing Requests, `alertx status` and `alertx release` need the right to invoke the alias. With that right, a login can cancel the Holds of this stack. The CLI also reads your identity (`sts:GetCallerIdentity` needs no permission). It reads the stack record in the state bucket by its key, and never lists the bucket. It takes the region of the bucket from the record of the stack on your machine, if `alertx deploy` ran there. Otherwise it asks S3 (`s3:GetBucketLocation`). `alertx status` also reads the subscriptions of the alert topic (`sns:ListSubscriptionsByTopic`), to warn when the configured alert email is not confirmed. It finds that address in the stack record. Without that right, it says `Alert email: unknown`. A stack record written before this version has no address, so status reads the saved settings (`<name>/terraform.tfvars.json`) too. This policy does not allow that read, so status says `unknown` until the next `alertx deploy`:
 
 ```json
 {
