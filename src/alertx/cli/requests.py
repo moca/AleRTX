@@ -100,6 +100,8 @@ def invoke(
         raise Refused([f"The Requests changed since you read them (now v{answer['version']}). "
                        "Run the command again to apply your change to the current Requests."])
     if isinstance(answer.get("errors"), list):
+        if op == "lookup":  # an input AWS can't serve, such as a type with no offering: no Request was refused
+            raise click.ClickException("\n".join(str(e) for e in answer["errors"]))
         raise Refused([str(e) for e in answer["errors"]])
     if answer.get("unknown") is True:
         basis = f" --based-on {fields['based_on']}" if op in ("edit", "rm", "restore") else ""

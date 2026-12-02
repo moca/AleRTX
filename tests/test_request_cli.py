@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import subprocess
 import sys
 from datetime import timedelta
@@ -1257,3 +1258,39 @@ def test_add_reports_activity_after_removal_window(world: World, settings_lambda
     assert prompt.exit_code == 2 and "Supply --yes" in prompt.output
     reason = "still has pending work" if lost_reply else world.reservations()[0]["CapacityReservationId"]
     assert reason in prompt.output and "was removed less than" not in prompt.output
+
+
+def test_a_guided_add_shows_a_settings_lambda_refusal_as_its_message_only(
+    world: World, settings_lambda: SettingsLambda, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from alertx.cli import questions
+
+    monkeypatch.setattr(questions, "interactive", lambda: True)
+    answers = ["train", "", "", "zz9.xlarge", "", ""]  # name, notify, schedule; a type with no offering
+    result = CliRunner().invoke(main, ["request", "add"], input="\n".join(answers) + "\n")
+
+    assert "\nzz9.xlarge has no offering in us-east-1. Choose another type or region.\n" in result.output
+    assert "failed" not in result.output and "arn:aws:lambda" not in result.output
+    assert result.output.count(questions.Question.TYPE.label) == 2  # asked again
+
+
+@pytest.mark.parametrize(("failure", "error", "message"), [
+    ({"errorMessage": "boom"}, "Unhandled", "failed (Unhandled): "),
+    ({"api": 1, "ok": False, "error": "boom"}, None, "failed: boom"),
+])
+def test_a_guided_add_keeps_the_arn_and_failed_for_a_settings_lambda_failure(
+    world: World, settings_lambda: SettingsLambda, monkeypatch: pytest.MonkeyPatch,
+    failure: dict[str, Any], error: str | None, message: str,
+) -> None:
+    from alertx.cli import questions
+
+    def answer(event: dict[str, Any], context: Any) -> Any:
+        lookup = event["op"] == "lookup"
+        settings_lambda.function_error = error if lookup else None
+        return failure if lookup else settings.handler(event, context)
+
+    monkeypatch.setattr(questions, "interactive", lambda: True)
+    settings_lambda.answer = answer
+    result = CliRunner().invoke(main, ["request", "add"], input="train\n\n\ng5.xlarge\n\n\n")
+
+    assert re.search(r"The settings Lambda arn:aws:lambda:\S+ " + re.escape(message), result.output), result.output
