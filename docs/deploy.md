@@ -74,7 +74,7 @@ alertx deploy
 It asks for the stack name and the home region (where the stack runs; by default, your login's region). It shows who you are logged in as, and asks you to confirm. Then it asks for the stack settings, with their defaults. Above each question, it prints a short explanation. For example:
 
 ```text
-A name for this AleRTX stack: up to 32 letters, digits and hyphens, starting with a letter. The names of its AWS resources start with it.
+A name for this AleRTX stack: up to 32 letters, digits and hyphens, starting with a letter. Most of the stack's AWS resource names contain it.
 Stack name [alertx]:
 The AWS region where the stack runs, for example us-east-1. Requests can search other regions too.
 Home region [us-east-1]:
@@ -92,7 +92,7 @@ A Hold is a reservation that you pay for. If no instance uses it, AleRTX reminds
 Unused-Hold reminder delay (minutes) [60]:
 Then it repeats the reminder this often, while no instance uses the Hold.
 Unused-Hold reminder repeat (hours) [6.0]:
-Your own tags, as JSON. They go on the stack's AWS resources and on every Capacity Reservation (ODCR) that AleRTX creates, unless a Hold has its own tag with the same key.
+Your own tags, as JSON. AleRTX adds them to the AWS resources it tags for the stack, and to every Capacity Reservation (ODCR) it creates. On a Hold, its own tags win on the same key.
 Example: {"team": "ml-platform", "cost-center": "1234"}. Use {} for none. Select workloads on Hold tags, never on these.
 Extra tags (JSON) [{}]:
 ```

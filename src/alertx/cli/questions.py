@@ -127,7 +127,7 @@ def schedule_text(value: Any) -> str:
 
 DEADLINE_EXAMPLE = f"{datetime.now(UTC).year + 1}-01-31T18:00:00Z"
 """A Hold end deadline to show: always in the future, as the guided question requires."""
-PARTIAL_STEPS = "If AWS has fewer instances than you asked for, AleRTX halves the count, down to 1, starting at the largest step your free quota fits."
+PARTIAL_FEWER = "If AWS has fewer instances than you asked for, AleRTX"
 
 
 class Question(Enum):
@@ -148,7 +148,9 @@ class Question(Enum):
     )
     MATCH = (
         "matching", "Instance matching",
-        "open: any launch with the same type, platform, AZ and tenancy can use the Hold. "
+        "open: a launch uses the Hold if its type, platform, AZ and tenancy match "
+        "and its reservation preference allows open reservations. "
+        "If the Hold is in a cluster placement group, the launch must be in it too.\n"
         "targeted: only a launch that names the Hold or its group.",
     )
     ADD_TAGS = (
@@ -176,7 +178,8 @@ class Question(Enum):
     )
     LIKE = (
         "like", "Copy a reservation you own? (blank for none)",
-        "Copy the type, platform, AZ, tenancy and tags of a reservation you own, listed above. Leave blank for none.",
+        "Copy the type, platform, AZ, tenancy, placement group and user tags of a reservation you own, listed above. "
+        "Leave blank for none.",
     )
     PLATFORM = "platform", "Platform", "The EC2 platform of the instances, for example Linux/UNIX or Windows."
     TENANCY = "tenancy", "Tenancy", "default (shared hardware) or dedicated."
@@ -191,7 +194,7 @@ class Question(Enum):
     )
     KEEP_COPIED_TAGS = (
         "candidate.tags", "Keep these copied tags?",
-        "They come from the reservation you copy. No: you enter them again, one per prompt.",
+        "These are the tags on the Holds of this Candidate. No: you enter them again, one per prompt.",
     )
     COPIED_TAGS = (
         "candidate.tags", "Copied tag (k=v; blank to finish)",
@@ -211,8 +214,8 @@ class Question(Enum):
     )
     PARTIAL = (
         "candidate.partial", "Accept partial capacity for this Candidate?",
-        {"notify": f"{PARTIAL_STEPS} The Alert says how many it found.",
-         "hold": f"{PARTIAL_STEPS} Later, the Hold grows toward the full count."},
+        {"notify": f"{PARTIAL_FEWER} tries halved counts down to 1, and its Alert says how many it found.",
+         "hold": f"{PARTIAL_FEWER} holds a halved count, down to 1, and may grow it on later Cycles."},
     )
     ANOTHER = (
         "candidates", "Add another Candidate?",

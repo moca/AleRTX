@@ -56,6 +56,7 @@ class StackSession:
         self.committed_edit: dict[str, Any] | None = None
         self.free = 2
         self.covered = True
+        self.zones = {"use1-az1": "us-east-1b"}
         monkeypatch.setattr(questions, "interactive", lambda: True)
         monkeypatch.setattr(boto3, "Session", lambda: self.admin)
         monkeypatch.setattr(requests, "deployed", lambda *_: (Mock(region="us-east-1"), "alias"))
@@ -69,7 +70,7 @@ class StackSession:
                 "frequency": 5,
                 "cooldown": 7,
                 "facts": {"VCpuInfo": {"DefaultVCpus": 4}},
-                "zones": {"use1-az1": "us-east-1b"},
+                "zones": self.zones,
                 "quota": (
                     [{"code": "L-family", "value": 10, "free": self.free, "running": 5, "reserved": 3}]
                     if self.covered
@@ -1249,6 +1250,18 @@ def test_each_example_in_the_help_is_accepted_by_its_parser(
 ) -> None:
     assert example in explanation(question)
     assert accepted(example)
+
+
+def test_the_az_example_in_the_help_passes_the_offered_zone_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    stack = StackSession(monkeypatch)
+    stack.free = 100
+    stack.zones = {"use1-az1": "us-east-1b", "use1-az4": "us-east-1a"}
+    example = "use1-az1,use1-az4"
+    assert example in explanation(Q.ZONES)
+
+    run(["add"], ["train", "notify", "", "", "", "", "y", example, "n", "yes", ""])
+
+    assert stack.saved[0]["candidates"][0]["availability_zone_ids"] == ["use1-az1", "use1-az4"]
 
 
 AFTER_END = ["", "n", "", *CANDIDATE_DEFAULTS]  # matching, no tags, no group; then the Candidate defaults

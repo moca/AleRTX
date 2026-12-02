@@ -72,7 +72,7 @@ EXTRA_TAGS_EXAMPLE = '{"team": "ml-platform", "cost-center": "1234"}'
 HELP = dict(
     name=[
         "A name for this AleRTX stack: up to 32 letters, digits and hyphens, starting with a letter. "
-        "The names of its AWS resources start with it."
+        "Most of the stack's AWS resource names contain it."
     ],
     home_region=["The AWS region where the stack runs, for example us-east-1. Requests can search other regions too."],
     alert_email=[
@@ -89,8 +89,8 @@ HELP = dict(
     ],
     unused_hold_repeat_hours=["Then it repeats the reminder this often, while no instance uses the Hold."],
     extra_tags=[
-        "Your own tags, as JSON. They go on the stack's AWS resources and on every Capacity Reservation (ODCR) "
-        "that AleRTX creates, unless a Hold has its own tag with the same key.",
+        "Your own tags, as JSON. AleRTX adds them to the AWS resources it tags for the stack, "
+        "and to every Capacity Reservation (ODCR) it creates. On a Hold, its own tags win on the same key.",
         f"Example: {EXTRA_TAGS_EXAMPLE}. Use {{}} for none. Select workloads on Hold tags, never on these.",
     ],
 )

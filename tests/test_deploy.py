@@ -17,7 +17,7 @@ from emulator import Emulator
 from alertx.cli import bucket as storage
 from alertx.cli import main
 from alertx.cli import terraform
-from alertx.cli.settings import EXTRA_TAGS_EXAMPLE, HELP, LABELS, extra_tags_errors
+from alertx.cli.settings import EXTRA_TAGS_EXAMPLE, HELP, LABELS, collect, extra_tags_errors, validate_location
 from alertx.cli.stacks import records
 
 
@@ -1103,6 +1103,13 @@ def test_the_extra_tags_example_in_the_help_is_tags_deploy_accepts() -> None:
     assert f"Example: {EXTRA_TAGS_EXAMPLE}." in HELP["extra_tags"][1]
     example = json.loads(EXTRA_TAGS_EXAMPLE)
     assert example and extra_tags_errors(example) == []
+
+
+def test_the_region_and_email_examples_in_the_help_are_values_deploy_accepts() -> None:
+    assert "for example us-east-1." in HELP["home_region"][0]
+    validate_location("home_region", "us-east-1")
+    assert "for example ops@example.com." in HELP["alert_email"][0]
+    assert collect({"alert_email": "ops@example.com"}, {}, yes=True)["alert_email"] == "ops@example.com"
 
 
 def test_the_deploy_page_quotes_each_help_line_above_its_question() -> None:
