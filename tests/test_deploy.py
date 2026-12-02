@@ -1329,5 +1329,6 @@ def test_deploy_refuses_saved_settings_that_are_not_a_json_object(
     again = CliRunner().invoke(main, args)
 
     assert again.exit_code == 1, again.output
-    assert f"Error: s3://{bucket}/alertx/terraform.tfvars.json is not a JSON object: inspect it.\n" in again.output
+    assert (f"Error: The saved settings s3://{bucket}/alertx/terraform.tfvars.json are not a JSON object: "
+            "inspect them.\n") in again.output
     assert log.read_text().count("apply ") == 1
