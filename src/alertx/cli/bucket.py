@@ -253,8 +253,15 @@ def deploy_lock(s3: Any, bucket: str, name: str, arn: str, started: datetime | N
     try:
         yield
     except BaseException:
-        s3.delete_object(Bucket=bucket, Key=key)
+        try:
+            _release(s3, bucket, key)
+        except LockNotReleased as cleanup:  # the block's own failure is the one to report
+            click.echo(cleanup.message, err=True)
         raise
+    _release(s3, bucket, key)
+
+
+def _release(s3: Any, bucket: str, key: str) -> None:
     try:
         s3.delete_object(Bucket=bucket, Key=key)
     except UNCERTAIN as exc:

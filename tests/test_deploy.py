@@ -1244,6 +1244,22 @@ def test_a_lost_lock_delete_reply_says_the_lock_may_not_be_released(
     assert "was not released" not in result.output and "remove the lock." not in result.output
 
 
+def test_a_failed_publication_and_a_failed_lock_release_say_both(log: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pending_alert_email(monkeypatch, faults=(faults := FaultLayer()))
+    faults.error("PutObject", "AccessDenied", cycles=[0],
+                 when=lambda params: params["Key"] == "alertx/terraform.tfvars.json" and applied(log))
+    faults.error("DeleteObject", "AccessDenied", cycles=[0], when=lambda params: params["Key"] == "alertx/deploy.lock")
+
+    result = CliRunner().invoke(main, ["deploy", "--yes", "--alert-email", "ops@example.org"])
+
+    assert result.exit_code == 1, result.output
+    [bucket] = [b["Name"] for b in boto3.client("s3").list_buckets()["Buckets"]]
+    assert (f"The deploy lock s3://{bucket}/alertx/deploy.lock was not released (An error occurred "
+            "(AccessDenied) when calling the DeleteObject operation: Scripted by the fault layer.).\n") in result.output
+    assert ("An error occurred (AccessDenied) when calling the PutObject operation: Scripted by the fault layer."
+            in result.output.splitlines()[-1])
+
+
 def test_a_teardown_started_while_the_question_is_open_stops_the_apply_and_sends_nothing(
     log: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
