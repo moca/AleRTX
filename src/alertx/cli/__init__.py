@@ -227,6 +227,8 @@ class Resent:
     """The configured address's state, read under the lock after the apply."""
     result: str
     """The line that says what was sent, or why nothing was."""
+    subscribed: bool = False
+    """Whether a missing address was just subscribed: the state read before it is then stale."""
 
 
 def _ask_resend(session: Any, stack: stacks.Stack, configured: str) -> bool:
@@ -261,7 +263,8 @@ def _resend(session: Any, stack: stacks.Stack, configured: str) -> Resent:
             "The confirmation email was not sent again"
         return Resent(email, f"{not_sent}: {exc}")
     if email.state == "missing":
-        return Resent(email, f"Subscribed {configured} to the alert topic: AWS sent the confirmation email.")
+        return Resent(email, f"Subscribed {configured} to the alert topic: AWS sent the confirmation email.\n"
+                             "Click Confirm subscription in the email from AWS Notifications.", subscribed=True)
     return Resent(email, f"Confirmation email sent again to {configured}.")
 
 
@@ -274,6 +277,9 @@ def _report_alert_email(session: Any, stack: stacks.Stack, configured: str | Non
         click.echo(f"Alert email: AWS sent the confirmation email to {configured}.")
         return
     email = sent.email if sent else alert_email.read(session, stack, configured)
+    if sent and sent.subscribed:  # the state read before the Subscribe no longer holds
+        click.echo(sent.result)
+        return
     if email.line("alertx deploy") is not None:  # only then the --stack hint
         click.secho(email.line(f"alertx deploy{stacks.selector(stack.account, stack.name)}"),
                     bold=email.state in OFFERED)

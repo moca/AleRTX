@@ -1295,10 +1295,11 @@ def test_yes_before_the_apply_subscribes_a_missing_alert_email_once(
 
     assert result.exit_code == 0, result.output
     assert RESEND + ": Y\n" in result.output
-    assert MISSING + "\n" in result.output
+    assert "is not subscribed" not in result.output and "To subscribe it again" not in result.output
     assert [(s["Protocol"], s["Endpoint"]) for s in subscribes] == [("email", "ops@example.org")]
     assert subscribes[0]["TopicArn"].endswith(":alertx-alerts")
-    assert "Subscribed ops@example.org to the alert topic: AWS sent the confirmation email.\n" in result.output
+    assert ("Subscribed ops@example.org to the alert topic: AWS sent the confirmation email.\n"
+            "Click Confirm subscription in the email from AWS Notifications.\n") in result.output
 
 
 def test_deploy_with_yes_warns_of_a_missing_alert_email_and_subscribes_nothing(
