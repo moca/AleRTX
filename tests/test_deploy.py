@@ -1127,7 +1127,19 @@ def test_the_region_and_email_examples_in_the_help_are_values_deploy_accepts() -
     assert collect({"alert_email": "ops@example.com"}, {}, yes=True)["alert_email"] == "ops@example.com"
 
 
-def test_the_deploy_page_quotes_each_help_line_above_its_question() -> None:
+def test_the_deploy_page_quotes_the_questions_as_deploy_prints_them(
+    emulator: Emulator, log: Path, terminal: None
+) -> None:
     page = (Path(__file__).resolve().parents[1] / "docs/deploy.md").read_text()
-    for key, label in LABELS.items():
-        assert "\n".join(HELP[key]) + "\n" + label in page, key
+    quoted = page.split("## What `alertx deploy` asks", 1)[1].split("```text\n", 1)[1].split("```", 1)[0]
+    answers = ["", "", "y", "you@example.com", "", "", "", "", "", "yes"]  # as the page answers them
+    result = CliRunner().invoke(main, ["deploy"], input="\n".join(answers) + "\n")
+    assert result.exit_code == 0, result.output
+
+    def transcript(text: str) -> list[str]:
+        """The lines, without the identity lines, which name the account and its role."""
+        return [line.rstrip() for line in text.splitlines() if not line.startswith(("Account ", "ARN "))]
+
+    printed = transcript(result.output)
+    last = next(i for i, line in enumerate(printed) if line.startswith(LABELS["extra_tags"]))
+    assert transcript(quoted) == printed[: last + 1]
