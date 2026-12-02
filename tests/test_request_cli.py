@@ -715,7 +715,7 @@ def test_interactive_add_shows_quota_and_saves_on_yes(settings_lambda: SettingsL
     from alertx.cli import questions
 
     monkeypatch.setattr(questions, "interactive", lambda: True, raising=False)
-    result = CliRunner().invoke(main, ["request", "add"], input="training\n\n\n\n\n\n\n\n\n\nyes\n\n")
+    result = CliRunner().invoke(main, ["request", "add"], input="training\n\n\n\n\n\n\n\n\nyes\n\n")
     assert result.exit_code == 0, result.output
     for phrase in ("Instance count", "Quota", "Request totals", "Worst-case daily cost", "Add another Request?"):
         assert phrase in result.output
@@ -918,7 +918,7 @@ def test_guided_add_asks_for_groups_one_per_prompt_checks_them_and_saves(
 
     monkeypatch.setattr(questions, "interactive", lambda: True)
     capacity_group("pool")
-    answers = ["train", "hold", "8h", "", "", "",  # name, mode, end, matching, partial, tags
+    answers = ["train", "hold", "8h", "", "",  # name, mode, end, matching, no tags
                "aws-pool", "pool", "pool", "",  # groups: refused, kept, twice, done
                "", "", "yes", ""]  # schedule, no quota filing, save, no other Request
     result = CliRunner().invoke(main, ["request", "add", "--candidate", "g5.xlarge:1:us-east-1"],
@@ -936,7 +936,7 @@ def test_guided_add_with_a_group_no_candidate_region_has_is_refused(
     from alertx.cli import questions
 
     monkeypatch.setattr(questions, "interactive", lambda: True)
-    answers = ["train", "hold", "8h", "", "", "", "pool", "", "", "", "yes", ""]
+    answers = ["train", "hold", "8h", "", "", "pool", "", "", "", "yes", ""]
     result = CliRunner().invoke(main, ["request", "add", "--candidate", "g5.xlarge:1:us-east-1"],
                                 input="\n".join(answers) + "\n")
 
@@ -1148,7 +1148,7 @@ def test_a_guided_add_with_a_quota_shortfall_and_a_missing_group_files_nothing(
         return made
 
     monkeypatch.setattr(boto3, "Session", session)
-    answers = ["train", "hold", "8h", "", "", "", "pool", "", "", "yes", "yes", ""]  # ...file: yes, save: yes
+    answers = ["train", "hold", "8h", "", "", "pool", "", "", "yes", "yes", ""]  # ...file: yes, save: yes
     result = CliRunner().invoke(main, ["request", "add", "--candidate", "g5.xlarge:1:us-east-1"],
                                 input="\n".join(answers) + "\n")
 

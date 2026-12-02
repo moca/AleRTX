@@ -24,9 +24,9 @@ All terms are in [GLOSSARY.md](../GLOSSARY.md).
 Run `alertx request add` in a terminal and answer the questions. It asks, in this order:
 
 1. The Request: `Request name` and `Mode` (`notify` or `hold`).
-2. For a hold Request: `Hold end` (`open`, a duration such as `8h`, or a deadline) and `Instance matching` (`open` or `targeted`). Then `Accept partial capacity by default?`, the Hold tags and the Capacity Reservation groups (how workloads find the Hold).
+2. For a hold Request: `Hold end` (`open`, a duration such as `8h`, or a deadline) and `Instance matching` (`open` or `targeted`). Then `Add tags to each Hold?` (the Hold tags) and the Capacity Reservation groups (how workloads find the Hold).
 3. The `Search schedule`.
-4. Each Candidate: `Instance type`, `Instance count`, `Region`, `Do you need a specific AZ?`, and whether to accept partial capacity. Then `Add another Candidate?`.
+4. Each Candidate: `Instance type`, `Instance count`, `Region`, `Do you need a specific AZ?`, and, for more than one instance, whether to accept partial capacity. Then `Add another Candidate?`.
 
 Before the questions of a new Candidate, if you own a reservation in the stack's region that AleRTX can copy, the command asks `Copy a reservation you own? (blank for none)`. If you choose none and the Candidate is in another region, it asks again after the region, for your reservations of that type there.
 
