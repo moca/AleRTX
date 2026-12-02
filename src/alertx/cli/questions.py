@@ -130,6 +130,7 @@ class Question(Enum):
     MODE = "mode", "Mode"
     END = "ends", "Hold end"
     MATCH = "matching", "Instance matching"
+    ADD_TAGS = "tags", "Add tags to each Hold?"
     KEEP_TAGS = "tags", "Keep these Hold tags?"
     TAGS = "tags", "Hold tag (k=v; blank to finish)"
     KEEP_GROUPS = "groups", "Keep these Capacity Reservation groups?"
@@ -139,6 +140,7 @@ class Question(Enum):
     PLATFORM = "platform", "Platform"
     TENANCY = "tenancy", "Tenancy"
     GROUP = "placement_group_arn", "Placement group ARN (- for none)"
+    ADD_COPIED_TAGS = "candidate.tags", "Add tags to this Candidate's Holds?"
     KEEP_COPIED_TAGS = "candidate.tags", "Keep these copied tags?"
     COPIED_TAGS = "candidate.tags", "Copied tag (k=v; blank to finish)"
     TYPE = "candidate.type", "Instance type"
@@ -163,11 +165,14 @@ class Question(Enum):
 def tag_answers(old: dict[str, str] | None, *, copied: bool = False) -> dict[str, str]:
     question = Question.COPIED_TAGS if copied else Question.TAGS
     keep = Question.KEEP_COPIED_TAGS if copied else Question.KEEP_TAGS
+    add = Question.ADD_COPIED_TAGS if copied else Question.ADD_TAGS
     label = "Copied tag" if copied else "Hold tag"
     if old:
         click.echo(f"{label}s: {tags_text(old)}")
         if keep.confirm(default=True):
             return old
+    elif not add.confirm(default=False):
+        return {}
     tags: dict[str, str] = {}
     while text := question.prompt(default="", show_default=False):
         try:
@@ -293,6 +298,7 @@ def collect(
     elif values.get("ends") or values.get("matching") or values.get("tags") or values.get("groups"):
         raise click.UsageError("--ends, --matching, --tag and --group require hold mode.")
     else:
+        click.echo("Notify mode has no per-Request tags: its Probes carry only the stack's extra tags and AleRTX's own.")
         raw.pop("hold_end", None)
         raw.pop("instance_match_criteria", None)
         raw.pop("tags", None)

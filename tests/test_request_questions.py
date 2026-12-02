@@ -451,10 +451,11 @@ def test_all_field_prompts_are_registered(
         }[end]
         assert formula in result.output
     skipped = {questions.Question.LIKE, questions.Question.PLATFORM, questions.Question.TENANCY, questions.Question.GROUP, questions.Question.COPIED_TAGS, questions.Question.KEEP_COPIED_TAGS, questions.Question.KEEP_TAGS,
-               questions.Question.KEEP_GROUPS, questions.Question.PARTIAL}  # one instance: never partial
+               questions.Question.KEEP_GROUPS, questions.Question.ADD_COPIED_TAGS, questions.Question.TAGS,
+               questions.Question.PARTIAL}  # no tags added; one instance is never partial
     if mode == "notify":
         skipped.update([
-            questions.Question.END, questions.Question.MATCH, questions.Question.TAGS,
+            questions.Question.END, questions.Question.MATCH, questions.Question.ADD_TAGS,
             questions.Question.GROUPS,
         ])
     if not specific:
@@ -730,7 +731,7 @@ def test_the_hold_tag_question_takes_one_tag_per_prompt_exactly_and_reprompts(mo
     result = run(
         ["add", "--mode", "hold", "--ends", "open", "--matching", "open", "--no-partial",
          "--candidate", "g5.xlarge:1:us-east-1"],
-        ["train", "team", "aws:x=1", "team=ml", "team=again", "pool=gpu=a, b", "owner=M  L", "", "", "", "yes", ""],
+        ["train", "y", "team", "aws:x=1", "team=ml", "team=again", "pool=gpu=a, b", "owner=M  L", "", "", "", "yes", ""],
     )
     assert "Hold tag (k=v; blank to finish)" in result.output
     assert "'team': use key=value" in result.output
@@ -1050,7 +1051,7 @@ def test_the_owners_guided_hold_add_asks_about_partial_capacity_only_above_one_i
     monkeypatch.setattr(requests, "invoke", lookup)
     answers = [
         "train", "hold", "", "",  # name, mode, Hold end, matching
-        "workload=training", "team=ml", "",  # two Hold tags
+        "y", "workload=training", "team=ml", "",  # two Hold tags
         "",  # no group
         "continuous",
         "g7e.xlarge", count, "us-east-1",  # refused
@@ -1080,3 +1081,72 @@ def test_a_guided_edit_of_partial_candidates_keeps_their_answers_as_defaults(mon
     assert result.output.count("Accept partial capacity for this Candidate? [Y/n]") == 1
     assert result.output.count("Accept partial capacity for this Candidate? [y/N]") == 1
     assert stack.saved[0]["candidates"] == [first, second]
+
+
+HOLD_START = ["train", "hold", "", ""]  # name, mode, Hold end, matching
+CANDIDATE_DEFAULTS = ["", "", "", "", "", "", "yes", ""]  # schedule, type, count, region, AZ, another; save; no other
+
+
+@pytest.mark.parametrize("answer,tags,expected", [
+    ("n", [], None),
+    ("y", ["team=ml", "pool=gpu", ""], {"team": "ml", "pool": "gpu"}),
+])
+def test_a_guided_hold_add_asks_whether_to_add_tags_first(
+    monkeypatch: pytest.MonkeyPatch, answer: str, tags: list[str], expected: dict[str, str] | None
+) -> None:
+    stack = StackSession(monkeypatch)
+    stack.free = 100
+    result = run(["add"], [*HOLD_START, answer, *tags, "", *CANDIDATE_DEFAULTS])  # then no group
+
+    assert result.output.count("Add tags to each Hold? [y/N]") == 1
+    assert (questions.Question.TAGS.label in result.output) == bool(tags)
+    assert stack.saved[0].get("tags") == expected
+
+
+def test_a_guided_notify_add_says_it_has_no_tags_and_asks_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    stack = StackSession(monkeypatch)
+    stack.free = 100
+    result = run(["add"], ["train", "notify", *CANDIDATE_DEFAULTS])
+
+    line = "Notify mode has no per-Request tags: its Probes carry only the stack's extra tags and AleRTX's own."
+    assert result.output.count(line) == 1
+    assert "tag" not in result.output.replace(line, "").lower()
+    assert "tags" not in stack.saved[0]
+
+
+def test_a_guided_edit_of_a_tagged_hold_asks_to_keep_the_tags_not_to_add_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    stack = StackSession(monkeypatch)
+    stack.free = 100
+    item = request_fields.candidate("g5.xlarge:1:us-east-1", False)
+    stack.saved.append(dict(name="train", mode="hold", tags={"team": "ml"}, candidates=[item]))
+    result = run(["edit", "train"], ["", "", "", "", "", "", "", "", "", "", "", "yes"])
+
+    assert "Keep these Hold tags? [Y/n]" in result.output
+    assert questions.Question.ADD_TAGS.label not in result.output
+    assert stack.saved[0]["tags"] == {"team": "ml"}
+
+
+@pytest.mark.parametrize("answers,expected", [([""], {}), (["y", "team=gpu", ""], {"team": "gpu"})])
+def test_a_reference_with_no_tags_asks_whether_to_add_copied_tags(
+    monkeypatch: pytest.MonkeyPatch, answers: list[str], expected: dict[str, str]
+) -> None:
+    stack = StackSession(monkeypatch)
+    stack.free = 100
+    ref = "cr-0123456789abcdef0"
+
+    def read(session: Any, found: Any, alias: str, op: str, *args: Any, **fields: Any) -> dict[str, Any]:
+        if fields.get("references"):
+            return {"references": [ref]}
+        if fields.get("like"):
+            return {"matching": "targeted", "reference": dict(
+                like=ref, instance_type="g5.xlarge", availability_zone_ids=["use1-az1"], tags={})}
+        return stack.invoke(session, found, alias, op, *args, **fields)
+
+    monkeypatch.setattr(requests, "invoke", read)
+    # The reference; count, region, type, platform, tenancy, placement group; then the AZ questions and another.
+    result = run(["add", "--name", "train", "--mode", "notify", "--schedule", "continuous", "--no-partial"],
+                 [ref, *([""] * 6), *answers, "", "", "", "yes", ""])
+
+    assert result.output.count("Add tags to this Candidate's Holds? [y/N]") == 1
+    assert (questions.Question.COPIED_TAGS.label in result.output) == bool(expected)
+    assert stack.saved[0]["candidates"][0]["tags"] == expected
