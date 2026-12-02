@@ -189,14 +189,11 @@ def _deploy(
                     "settings_alias_arn",
                 ),
             )
-            deployed = datetime.now(UTC).isoformat()
             record = replace(
                 stack,
-                last_deploy=deployed,
+                last_deploy=datetime.now(UTC).isoformat(),
                 outputs=outputs,
                 alertx_version=current,
-                alert_email=settings.get("alert_email") or "",
-                alert_email_deploy=deployed,
             ).to_json()
             bucket.write(s3, storage, f"{name}/stack.json", record)
             stacks.save(record)

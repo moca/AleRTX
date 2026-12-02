@@ -1290,3 +1290,28 @@ def test_an_interactive_deploy_declining_to_subscribe_a_missing_alert_email_subs
     assert MISSING + "\n" in result.output
     assert SUBSCRIBE + ": n\n" in result.output
     assert subscribes == []
+
+
+def test_the_stack_record_does_not_name_the_alert_email(log: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The saved settings are the only source of the address: a record's copy could be stale.
+    assert CliRunner().invoke(main, ["deploy", "--yes", "--alert-email", "ops@example.org"]).exit_code == 0
+    record = local_record("alertx")
+    remote = json.load(boto3.client("s3").get_object(Bucket=record["bucket"], Key="alertx/stack.json")["Body"])
+
+    assert not {"alert_email", "alert_email_deploy"} & (set(record) | set(remote))
+
+
+def test_a_record_with_the_earlier_alert_email_fields_still_deploys_and_keeps_them(
+    log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    args = ["deploy", "--yes", "--alert-email", "ops@example.org"]
+    assert CliRunner().invoke(main, args).exit_code == 0
+    record = local_record("alertx") | {"alert_email": "old@example.org", "alert_email_deploy": "x"}
+    obj = dict(Bucket=record["bucket"], Key="alertx/stack.json")
+    boto3.client("s3").put_object(**obj, Body=json.dumps(record))
+
+    again = CliRunner().invoke(main, args)
+
+    assert again.exit_code == 0, again.output
+    kept = json.load(boto3.client("s3").get_object(**obj)["Body"])
+    assert (kept["alert_email"], kept["alert_email_deploy"]) == ("old@example.org", "x")  # as an older CLI keeps them

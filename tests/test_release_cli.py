@@ -847,50 +847,6 @@ def test_status_reports_the_configured_address_missing_beside_an_unrelated_confi
     assert json.loads(alertx("status", "--json").output)["alert_email"]["state"] == "missing"
 
 
-def test_status_says_nothing_of_the_topic_when_no_alert_email_is_configured(
-    world: World, cli_faults: FaultLayer
-) -> None:
-    [key] = stacks.records()
-    stacks.save(dict(stacks.records()[key]) | {"alert_email": ""})
-    saved_settings(world, json.dumps({"alert_email": None}).encode())
-    boto3.client("sns").subscribe(TopicArn=world.topic_arn, Protocol="email", Endpoint="someone@example.org")
-
-    shown = alertx("status")
-
-    assert shown.exit_code == 0, shown.output
-    assert "Alert email" not in shown.output and "Other subscriptions" not in shown.output
-    assert json.loads(alertx("status", "--json").output)["alert_email"]["state"] == "none"
-
-
-def test_status_on_a_record_from_before_finds_the_address_in_the_saved_settings(
-    world: World, cli_faults: FaultLayer
-) -> None:
-    [key] = stacks.records()
-    stacks.save({k: v for k, v in stacks.records()[key].items() if k != "alert_email"})
-    record = stacks.records()[key]
-    boto3.client("s3").put_object(Bucket=record["bucket"], Key="alertx/terraform.tfvars.json",
-                                  Body=json.dumps({"alert_email": "new@example.org"}).encode())
-    boto3.client("sns").subscribe(TopicArn=world.topic_arn, Protocol="email", Endpoint="ops@example.org")
-
-    raw = json.loads(alertx("status", "--json").output)["alert_email"]
-
-    assert (raw["state"], raw["email"]) == ("missing", "new@example.org")
-
-
-def test_status_says_unknown_when_an_older_records_saved_settings_cannot_be_read(
-    world: World, settings_lambda: SettingsLambda
-) -> None:
-    [key] = stacks.records()
-    stacks.save({k: v for k, v in stacks.records()[key].items() if k != "alert_email"})
-    settings_lambda.denied.add("GetObject")
-
-    shown = alertx("status")
-
-    assert shown.exit_code == 0, shown.output
-    assert shown.output.splitlines()[1].startswith(
-        "Alert email: unknown (the saved settings s3://alertx-tfstate-"), shown.output
-
-
 def saved_settings(world: World, body: bytes | None) -> None:
     """The saved settings ``<name>/terraform.tfvars.json`` as a deploy left them; None: none."""
     [record] = stacks.records().values()
@@ -901,14 +857,28 @@ def saved_settings(world: World, body: bytes | None) -> None:
         s3.put_object(Bucket=record["bucket"], Key="alertx/terraform.tfvars.json", Body=body)
 
 
+@pytest.mark.parametrize("email", [None, ""], ids=["null", "empty"])
+def test_status_says_nothing_of_the_topic_when_no_alert_email_is_configured(
+    world: World, cli_faults: FaultLayer, email: str | None
+) -> None:
+    saved_settings(world, json.dumps({"alert_email": email}).encode())
+    boto3.client("sns").subscribe(TopicArn=world.topic_arn, Protocol="email", Endpoint="someone@example.org")
+
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert "Alert email" not in shown.output and "Other subscriptions" not in shown.output
+    assert json.loads(alertx("status", "--json").output)["alert_email"]["state"] == "none"
+
+
 def test_status_checks_the_saved_address_after_an_older_cli_deployed_another(
     world: World, cli_faults: FaultLayer
 ) -> None:
     # Deploy A (old@) with this CLI, then B (ops@) with 2.1.0: it rewrites the record, keeps
-    # the field it doesn't know, and saves the settings.
+    # the fields it does not know, and saves the settings. Only the settings name the address.
     [key] = stacks.records()
     stacks.save(dict(stacks.records()[key]) | {
-        "alert_email": "old@example.org", "alert_email_deploy": "2026-12-01T10:00:00+00:00",
+        "alert_email": "old@example.org", "alert_email_deploy": "2026-12-01T11:00:00+00:00",
         "last_deploy": "2026-12-01T11:00:00+00:00", "alertx_version": "2.1.0"})
     saved_settings(world, json.dumps({"alert_email": "ops@example.org"}).encode())
     for endpoint in ("old@example.org", "ops@example.org"):
@@ -923,57 +893,54 @@ def test_status_checks_the_saved_address_after_an_older_cli_deployed_another(
     assert (raw["state"], raw["email"]) == ("pending", "ops@example.org")
 
 
-def test_status_says_unknown_when_the_settings_are_unreadable_and_the_record_may_be_stale(
+def test_status_never_takes_the_address_from_the_stack_record(
     world: World, settings_lambda: SettingsLambda
 ) -> None:
+    # A record naming an address, with matching timestamps, proves nothing across interrupted writes.
     [key] = stacks.records()
     stacks.save(dict(stacks.records()[key]) | {
         "alert_email": "old@example.org", "alert_email_deploy": "2026-12-01T10:00:00+00:00",
-        "last_deploy": "2026-12-01T11:00:00+00:00", "alertx_version": "2.1.0"})
+        "last_deploy": "2026-12-01T10:00:00+00:00"})
+    boto3.client("sns").subscribe(TopicArn=world.topic_arn, Protocol="email", Endpoint="old@example.org")
     settings_lambda.denied.add("GetObject")
 
     shown = alertx("status")
-
-    assert shown.exit_code == 0, shown.output
-    assert shown.output.splitlines()[1].startswith("Alert email: unknown (the saved settings s3://"), shown.output
-
-
-def test_status_uses_a_fresh_record_when_the_settings_are_unreadable(
-    world: World, settings_lambda: SettingsLambda
-) -> None:
-    [key] = stacks.records()
-    stacks.save(dict(stacks.records()[key]) | {
-        "alert_email_deploy": "2026-12-01T10:00:00+00:00", "last_deploy": "2026-12-01T10:00:00+00:00"})
-    boto3.client("sns").subscribe(TopicArn=world.topic_arn, Protocol="email", Endpoint="ops@example.org")
-    settings_lambda.denied.add("GetObject")
-
     raw = json.loads(alertx("status", "--json").output)["alert_email"]
 
-    assert (raw["state"], raw["email"]) == ("pending", "ops@example.org")
+    assert shown.exit_code == 0, shown.output
+    assert shown.output.splitlines()[1] == "Alert email: unknown (this login cannot read the saved settings)"
+    assert (raw["state"], raw["email"]) == ("unknown", None)
+
+
+SAVED = "the saved settings s3://alertx-tfstate-{account}/alertx/terraform.tfvars.json"
 
 
 @pytest.mark.parametrize(("body", "why"), [
-    (None, "are missing"),
-    (b"null", "are not a JSON object"),
-    (b"[]", "are not a JSON object"),
-    (b"{not json", "are not JSON"),
-    (b"{}", "have no alert_email"),
-    (b'{"alert_email": 7}', "are invalid: alert_email is not a string"),
-], ids=["missing", "null", "list", "malformed", "no-key", "not-a-string"])
+    (None, SAVED + " are missing; run alertx deploy"),
+    (b"null", SAVED + " are not a JSON object; run alertx deploy"),
+    (b"[]", SAVED + " are not a JSON object; run alertx deploy"),
+    (b'[["alert_email", "ops@example.org"]]', SAVED + " are not a JSON object; run alertx deploy"),
+    (b"{not json", SAVED + " are not JSON; run alertx deploy"),
+    (b"{}", SAVED + " have no alert_email; run alertx deploy"),
+    (b'{"alert_email": 7}', SAVED + " are invalid: alert_email is not a string; run alertx deploy"),
+    ("denied", "this login cannot read the saved settings"),
+], ids=["missing", "null", "list", "pairs", "malformed", "no-key", "not-a-string", "denied"])
 def test_status_says_unknown_of_unusable_saved_settings_and_still_shows_the_holds(
-    world: World, settings_lambda: SettingsLambda, body: bytes | None, why: str
+    world: World, settings_lambda: SettingsLambda, body: bytes | str | None, why: str
 ) -> None:
     reservation = holding(world)
-    [key] = stacks.records()
-    stacks.save({k: v for k, v in stacks.records()[key].items() if k != "alert_email"})  # an older record
-    saved_settings(world, body)
+    boto3.client("sns").subscribe(TopicArn=world.topic_arn, Protocol="email", Endpoint="ops@example.org")
+    if body == "denied":  # the operator policy of docs/safety.md
+        settings_lambda.denied.add("GetObject")
+    else:
+        saved_settings(world, body if isinstance(body, bytes) else None)
+    account = boto3.client("sts").get_caller_identity()["Account"]
 
     shown = alertx("status")
     raw = json.loads(alertx("status", "--json").output)["alert_email"]
 
     assert shown.exit_code == 0, shown.output
-    assert shown.output.splitlines()[1].startswith("Alert email: unknown (the saved settings s3://"), shown.output
-    assert f"terraform.tfvars.json {why}; run alertx deploy)" in shown.output.splitlines()[1], shown.output
+    assert shown.output.splitlines()[1] == f"Alert email: unknown ({why.format(account=account)})", shown.output
     assert f"{reservation}  training" in shown.output
     assert raw["state"] == "unknown"
 
