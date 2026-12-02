@@ -43,7 +43,7 @@ A Savings Plan or a regional Reserved Instance lowers the price of a reservation
 
 ## Prices
 
-Prices checked on 2026-11-30, from the AWS Price List API, for Linux On-Demand. Prices change: check the [AWS On-Demand pricing page](https://aws.amazon.com/ec2/pricing/on-demand/).
+Prices checked on 2026-12-02, from the AWS Price List API, for Linux On-Demand. Prices change: check the [AWS On-Demand pricing page](https://aws.amazon.com/ec2/pricing/on-demand/).
 
 | Instance type | Region | Price per hour |
 |---|---|---|
@@ -82,7 +82,7 @@ AleRTX emails you when a Candidate becomes available, not at every find. A Candi
 `alertx request add` prints this formula for each Candidate before it saves the Request, also with `--yes`. It gives no dollar amount, and does not add the extra hour. In the form with flags, if the stack cannot answer the quota lookup, the command prints `Assessment unavailable` instead, and can still save. The form with questions shows the error and asks again. For example, for 4 × g6e.xlarge held for 8 hours:
 
 ```text
-Worst-case daily cost (On-Demand rates):
+Cost formula (On-Demand rates, without cancellation delays):
 At most one Candidate can hold.
   g6e.xlarge in us-east-1: 8 hours × 4 instances × hourly On-Demand rate in total
 ```

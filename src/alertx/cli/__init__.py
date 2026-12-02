@@ -112,9 +112,21 @@ def _deploy(
     validate_location("name", name)
     if home_region:
         validate_location("home_region", home_region)
-    stack = stacks.resolve_stack(
-        session, name, home_region, state_bucket, applying_version=applying_version
-    )
+    try:
+        stack = stacks.resolve_stack(
+            session, name, home_region, state_bucket, applying_version=applying_version
+        )
+    except stacks.NeedsHomeRegion:
+        # Nothing to offer as the default: ask, now that no record or bucket tells the region.
+        if yes:
+            raise click.UsageError(
+                "This login has no default region: supply --home-region with --yes, or set AWS_DEFAULT_REGION."
+            ) from None
+        home_region = str(answer("home_region", None, None, yes))
+        validate_location("home_region", home_region)
+        stack = stacks.resolve_stack(
+            session, name, home_region, state_bucket, applying_version=applying_version
+        )
     region = answer("home_region", home_region, stack.region, yes)
     validate_location("home_region", region)
     if region != stack.region:

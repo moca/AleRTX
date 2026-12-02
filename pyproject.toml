@@ -1,6 +1,6 @@
 [project]
 name = "alertx"
-version = "2.1.0"
+version = "2.1.1"
 description = "Monitors AWS GPU capacity and sends an Alert when it becomes available"
 readme = "README.md"
 license = "MIT"

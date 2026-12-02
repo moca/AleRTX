@@ -189,15 +189,24 @@ def free_quota(aws: Aws, wanted: Iterable[tuple[str, str]], *, breakdown: bool =
     return asyncio.run(measure())
 
 
+class Refused(ValueError):
+    """A lookup input that AWS cannot serve, such as a type with no offering in the region: the
+    admin's to change, so the settings Lambda answers it as a refusal, not as a failure."""
+
+    @property
+    def errors(self) -> list[str]:
+        return [str(self)]
+
+
 def _reference_lookup(aws: Boto3Aws, event: dict[str, Any]) -> dict[str, Any]:
     kind, region = event.get("instance_type"), event.get("region")
     like = event.get("like")
     if "like" in event and not matches(RESERVATION_ID, like):
-        raise ValueError("Invalid reference reservation ID")
+        raise Refused("Invalid reference reservation ID")
     if "references" in event and (event["references"] is not True or like):
-        raise ValueError("references must be true and used without like")
+        raise Refused("references must be true and used without like")
     if not matches(r"[a-z]{2}(-[a-z]+)+-[0-9]+", region):
-        raise ValueError("Invalid region")
+        raise Refused("Invalid region")
     assert isinstance(region, str)
     aws.prepare_region(region)
     account = aws.account_id()
@@ -225,7 +234,7 @@ def _reference_lookup(aws: Boto3Aws, event: dict[str, Any]) -> dict[str, Any]:
             if r.placement_group_arn:
                 reference["placement_group_arn"] = r.placement_group_arn
             return {"reference": reference, "matching": r.matching}
-    raise ValueError("Reference must be an active or pending reservation you own, created outside AleRTX")
+    raise Refused("Reference must be an active or pending reservation you own, created outside AleRTX")
 
 
 def lookup(aws: Boto3Aws, event: dict[str, Any]) -> dict[str, Any]:
@@ -236,7 +245,7 @@ def lookup(aws: Boto3Aws, event: dict[str, Any]) -> dict[str, Any]:
     candidate = dict(instance_type=kind, region=region, instance_count=1, partial=False)
     checked = validate_request(dict(name="lookup", mode="notify", candidates=[candidate]))
     if isinstance(checked, list):
-        raise ValueError("; ".join(checked))
+        raise Refused("; ".join(checked))
     assert isinstance(kind, str) and isinstance(region, str)
     aws.prepare_region(region)
     offered = set()
@@ -247,7 +256,7 @@ def lookup(aws: Boto3Aws, event: dict[str, Any]) -> dict[str, Any]:
         if not token:
             break
     if not offered:
-        raise ValueError(f"{kind} has no offering in {region}. Choose another type or region.")
+        raise Refused(f"{kind} has no offering in {region}. Choose another type or region.")
     zones = {z: name for z, name in aws.zone_names(region).items() if z in offered}
     return {"facts": aws.instance_facts(region, kind), "zones": zones,
             "frequency": int(os.environ["ALERTX_PROBE_FREQUENCY_MINUTES"]),

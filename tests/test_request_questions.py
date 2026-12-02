@@ -1,5 +1,7 @@
 import io
 import json
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -10,6 +12,7 @@ from click.testing import CliRunner, Result
 import pytest
 
 from alertx.cli import fields as request_fields
+from alertx import validation
 from alertx.cli import main, questions, requests
 
 
@@ -53,6 +56,7 @@ class StackSession:
         self.committed_edit: dict[str, Any] | None = None
         self.free = 2
         self.covered = True
+        self.zones = {"use1-az1": "us-east-1b"}
         monkeypatch.setattr(questions, "interactive", lambda: True)
         monkeypatch.setattr(boto3, "Session", lambda: self.admin)
         monkeypatch.setattr(requests, "deployed", lambda *_: (Mock(region="us-east-1"), "alias"))
@@ -66,7 +70,7 @@ class StackSession:
                 "frequency": 5,
                 "cooldown": 7,
                 "facts": {"VCpuInfo": {"DefaultVCpus": 4}},
-                "zones": {"use1-az1": "us-east-1b"},
+                "zones": self.zones,
                 "quota": (
                     [{"code": "L-family", "value": 10, "free": self.free, "running": 5, "reserved": 3}]
                     if self.covered
@@ -167,7 +171,7 @@ def test_edit_prefills_every_candidate_and_schedule(monkeypatch: pytest.MonkeyPa
         candidates=[request_fields.candidate("g5.xlarge:2:us-east-1:use1-az1", True)],
     )
     stack.saved.append(before)
-    result = run(["edit", "train"], ["", "", "", "", "", "", "", "", "3", "", "", "", "", "", "yes"])
+    result = run(["edit", "train"], ["", "", "", "", "", "", "", "3", "", "", "", "", "", "yes"])
     for shown in (
         "[hold]",
         "[8h]",
@@ -196,6 +200,7 @@ def test_request_field_flags_and_questions_have_parity(monkeypatch: pytest.Monke
             else {"candidates"}
         )
         fields.remove("candidate_tags")
+        fields.remove("partial")  # asked per Candidate: candidate.partial
         fields.add("candidate.tags")
         tags = {"tags", "untag", "clear_tags"} if command is requests.edit else {"tags"}
         groups = {"groups", "ungroup", "clear_groups"} if command is requests.edit else {"groups"}
@@ -243,7 +248,7 @@ def test_second_request_offers_previous_schedule_and_new_name(monkeypatch: pytes
     schedule = "MON 09:00-10:00 UTC"
     result = run(
         ["add", "--candidate", "g4dn.xlarge:1:us-east-1", "--schedule", schedule],
-        ["", "", "yes", "y", "", "", "", "", "", "", "", "", "", "yes", ""],
+        ["", "", "yes", "y", "", "", "", "", "", "", "", "", "yes", ""],
     )
     assert "[MON 09:00-10:00 UTC]" in result.output
     assert [r["name"] for r in stack.saved] == ["request-1", "request-2"]
@@ -296,7 +301,7 @@ def test_uncertain_interactive_save_prints_replayable_answers(monkeypatch: pytes
     result = CliRunner().invoke(
         main,
         ["request", "add", "--candidate", "g5.xlarge:2:us-east-1:partial"],
-        input="train\nhold\n8h\ntargeted\n\n\n\nMON 09:00-10:00 UTC\nyes\n",
+        input="train\nhold\n8h\ntargeted\n\n\nMON 09:00-10:00 UTC\nyes\n",
     )
     assert result.exit_code == 1
     [line] = [line for line in result.output.splitlines() if line.startswith("alertx request add ")]
@@ -386,7 +391,7 @@ def test_candidate_typo_then_unknown_type_retries(monkeypatch: pytest.MonkeyPatc
 def test_only_offered_zone_ids_can_be_selected(monkeypatch: pytest.MonkeyPatch) -> None:
     stack = StackSession(monkeypatch)
     stack.free = 100
-    result = run(["add"], ["train", "", "", "", "", "", "y", "use1-az2", "use1-az1", "", "", "yes", ""])
+    result = run(["add"], ["train", "", "", "", "", "", "y", "use1-az2", "use1-az1", "", "yes", ""])
     assert "use1-az1 (us-east-1b)" in result.output
     assert stack.saved[0]["candidates"][0]["availability_zone_ids"] == ["use1-az1"]
 
@@ -429,13 +434,12 @@ def test_all_field_prompts_are_registered(
         [
             "train",
             mode,
-            *([end, "", "", "", ""] if end else []),
+            *([end, "", "", ""] if end else []),
             when,
             "",
             "",
             "",
             *(["y", "use1-az1"] if specific else [""]),
-            "",
             "",
             "yes",
             "",
@@ -451,10 +455,11 @@ def test_all_field_prompts_are_registered(
         }[end]
         assert formula in result.output
     skipped = {questions.Question.LIKE, questions.Question.PLATFORM, questions.Question.TENANCY, questions.Question.GROUP, questions.Question.COPIED_TAGS, questions.Question.KEEP_COPIED_TAGS, questions.Question.KEEP_TAGS,
-               questions.Question.KEEP_GROUPS}
+               questions.Question.KEEP_GROUPS, questions.Question.ADD_COPIED_TAGS, questions.Question.TAGS,
+               questions.Question.PARTIAL}  # no tags added; one instance is never partial
     if mode == "notify":
         skipped.update([
-            questions.Question.END, questions.Question.MATCH, questions.Question.DEFAULT_PARTIAL, questions.Question.TAGS,
+            questions.Question.END, questions.Question.MATCH, questions.Question.ADD_TAGS,
             questions.Question.GROUPS,
         ])
     if not specific:
@@ -474,7 +479,7 @@ def test_name_deadline_and_schedule_reprompt(monkeypatch: pytest.MonkeyPatch) ->
     )
     result = run(
         ["add", "--candidate", "g5.xlarge:1:us-east-1"],
-        ["request-1", "", "hold", "2001-01-01T00:00:00Z", "8h", "", "", "", "", "oops", "", "yes", ""],
+        ["request-1", "", "hold", "2001-01-01T00:00:00Z", "8h", "", "", "", "oops", "", "yes", ""],
     )
     assert "[request-2]" in result.output and "[TUE 09:00-10:00 UTC]" in result.output
     assert "Choose a future Hold deadline." in result.output
@@ -521,10 +526,10 @@ def test_second_candidate_questions_match_registry_on_add_and_edit(monkeypatch: 
             asked.append(label)
             return fn(label, *args, **kwargs)
         monkeypatch.setattr(click, method, record)
-    run(["add"], ["train", "", "", "", "", "", "", "", "y", "g5.xlarge", "", "", "", "", "", "yes", ""])
+    run(["add"], ["train", "", "", "", "", "", "", "y", "g5.xlarge", "", "", "", "", "yes", ""])
     assert asked.count(questions.Question.TYPE.label) == 2
     asked.clear()
-    run(["edit", "train"], ["", "", "", "2", "", "", "", "", "", "", "", "", "", "", "yes"])
+    run(["edit", "train"], ["", "", "", "2", "", "", "", "", "", "", "", "", "", "yes"])
     assert asked.count(questions.Question.TYPE.label) == 2 and questions.Question.NAME.label not in asked
 
 
@@ -730,7 +735,7 @@ def test_the_hold_tag_question_takes_one_tag_per_prompt_exactly_and_reprompts(mo
     result = run(
         ["add", "--mode", "hold", "--ends", "open", "--matching", "open", "--no-partial",
          "--candidate", "g5.xlarge:1:us-east-1"],
-        ["train", "team", "aws:x=1", "team=ml", "team=again", "pool=gpu=a, b", "owner=M  L", "", "", "", "yes", ""],
+        ["train", "y", "team", "aws:x=1", "team=ml", "team=again", "pool=gpu=a, b", "owner=M  L", "", "", "", "yes", ""],
     )
     assert "Hold tag (k=v; blank to finish)" in result.output
     assert "'team': use key=value" in result.output
@@ -748,8 +753,8 @@ def test_a_guided_edit_that_keeps_the_hold_tags_saves_the_exact_map(monkeypatch:
     item = request_fields.candidate("g5.xlarge:1:us-east-1", False)
     stack.saved.append(dict(name="train", mode="hold", hold_end={"kind": "open"}, instance_match_criteria="open",
                             tags=TRICKY, candidates=[item]))
-    # Mode, end, matching, partial, keep the tags, groups, schedule, type: defaults; count 2; then defaults.
-    result = run(["edit", "train"], ["", "", "", "", "", "", "", "", "2", "", "", "", "", "yes"])
+    # Mode, end, matching, keep the tags, groups, schedule, type: defaults; count 2; then defaults.
+    result = run(["edit", "train"], ["", "", "", "", "", "", "", "2", "", "", "", "", "yes"])
     assert "Hold tags: pool=gpu=a, b; owner=M  L; note=" in result.output
     assert stack.saved[0]["tags"] == TRICKY and stack.saved[0]["candidates"][0]["instance_count"] == 2
     run(["edit", "train", "--mode", "hold", "--partial", "--yes"], [])  # flags that don't name tags
@@ -761,9 +766,9 @@ def test_a_guided_edit_that_replaces_the_hold_tags_asks_for_each(monkeypatch: py
     stack.free = 100
     item = request_fields.candidate("g5.xlarge:1:us-east-1", False)
     stack.saved.append(dict(name="train", mode="hold", tags=TRICKY, candidates=[item]))
-    run(["edit", "train"], ["", "", "", "", "n", "team=infra", "", "", "", "", "", "", "", "", "", "yes"])
+    run(["edit", "train"], ["", "", "", "n", "team=infra", "", "", "", "", "", "", "", "", "yes"])
     assert stack.saved[0]["tags"] == {"team": "infra"}
-    run(["edit", "train"], ["", "", "", "", "n", "", "", "", "", "", "", "", "", "", "yes"])
+    run(["edit", "train"], ["", "", "", "n", "", "", "", "", "", "", "", "", "yes"])
     assert "tags" not in stack.saved[0]
 
 
@@ -855,10 +860,11 @@ def test_guided_add_offers_region_references_before_type(monkeypatch: pytest.Mon
     monkeypatch.setattr(requests, "invoke", read)
     result = run(
         ["add", "--name", "train", "--mode", "notify", "--schedule", "continuous", "--no-partial"],
-        [ref, *([""] * 10), "yes", ""],
+        [ref, *([""] * 9), "yes", ""],  # Notify asks nothing about the copied tags
     )
     assert ref in result.output
     assert stack.saved[0]["candidates"][0]["platform"] == "Windows"
+    assert stack.saved[0]["candidates"][0]["tags"] == {"team": "gpu"}
 
 
 def test_edit_reference_replaces_group_without_changing_before(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1032,3 +1038,353 @@ def test_replacement_keeps_only_one_of_two_copies_of_the_same_reference(monkeypa
     result = run(["edit", "train", "--candidate", second, "--candidate", first, "--like", ref, "--yes"], [])
     assert result.output.count("no longer copies") == 1
     assert f"--like 2={ref}" in result.output
+
+
+@pytest.mark.parametrize("count,asked", [("1", 0), ("4", 1)])
+def test_the_owners_guided_hold_add_asks_about_partial_capacity_only_above_one_instance(
+    monkeypatch: pytest.MonkeyPatch, count: str, asked: int
+) -> None:
+    stack = StackSession(monkeypatch)
+    stack.free = 100
+    refusal = "g7e.xlarge has no offering in us-east-1. Choose another type or region."
+
+    def lookup(session: Any, found: Any, alias: str, op: str, *args: Any, **fields: Any) -> dict[str, Any]:
+        if fields.get("instance_type") == "g7e.xlarge":
+            raise click.ClickException(refusal)
+        return stack.invoke(session, found, alias, op, *args, **fields)
+
+    monkeypatch.setattr(requests, "invoke", lookup)
+    answers = [
+        "train", "hold", "open", "",  # name, mode, Hold end (no default: typed), matching
+        "y", "workload=training", "team=ml", "",  # two Hold tags
+        "",  # no group
+        "continuous",
+        "g7e.xlarge", count, "us-east-1",  # refused
+        "g7e.2xlarge", count, "us-east-1", "n",  # no AZ
+        *(["n"] if asked else []),
+        "n", "yes", "n",  # no other Candidate, save, no other Request
+    ]
+    result = run(["add"], answers)
+
+    assert refusal in result.output
+    assert result.output.count("partial capacity") == asked, result.output
+    assert stack.saved[0]["tags"] == {"workload": "training", "team": "ml"}
+    assert stack.saved[0]["candidates"] == [
+        dict(instance_type="g7e.2xlarge", instance_count=int(count), region="us-east-1", partial=False)
+    ]
+
+
+def test_a_guided_edit_of_partial_candidates_keeps_their_answers_as_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    stack = StackSession(monkeypatch)
+    stack.free = 100
+    first, second = (request_fields.candidate(c, partial) for c, partial in
+                     [("g5.xlarge:2:us-east-1", True), ("g6.xlarge:4:us-east-1", False)])
+    stack.saved.append(dict(name="train", mode="hold", candidates=[first, second]))
+    # Mode, end, matching, tags, groups, schedule; then type, count, region, AZ, partial and another, twice.
+    result = run(["edit", "train"], [""] * 6 + [""] * 12 + ["yes"])
+
+    assert result.output.count("Accept partial capacity for this Candidate? [Y/n]") == 1
+    assert result.output.count("Accept partial capacity for this Candidate? [y/N]") == 1
+    assert stack.saved[0]["candidates"] == [first, second]
+
+
+def test_a_guided_edit_keeps_the_partial_answer_of_a_one_instance_candidate(monkeypatch: pytest.MonkeyPatch) -> None:
+    stack = StackSession(monkeypatch)
+    stack.free = 100
+    single = request_fields.candidate("g5.xlarge:1:us-east-1", True)
+    stack.saved.append(dict(name="train", mode="notify", candidates=[single]))
+    # Mode, a new schedule; then type, count, region, AZ and another, all left as they are.
+    result = run(["edit", "train"], ["", "MON-FRI 09:00-18:00 Europe/Paris", "", "", "", "", "", "yes"])
+
+    assert "partial capacity" not in result.output
+    assert stack.saved[0]["candidates"] == [single]
+
+
+HOLD_START = ["train", "hold", "open", ""]  # name, mode, Hold end (no default: typed), matching
+CANDIDATE_DEFAULTS = ["", "", "", "", "", "", "yes", ""]  # schedule, type, count, region, AZ, another; save; no other
+
+
+@pytest.mark.parametrize("answer,tags,expected", [
+    ("n", [], None),
+    ("y", ["team=ml", "pool=gpu", ""], {"team": "ml", "pool": "gpu"}),
+])
+def test_a_guided_hold_add_asks_whether_to_add_tags_first(
+    monkeypatch: pytest.MonkeyPatch, answer: str, tags: list[str], expected: dict[str, str] | None
+) -> None:
+    stack = StackSession(monkeypatch)
+    stack.free = 100
+    result = run(["add"], [*HOLD_START, answer, *tags, "", *CANDIDATE_DEFAULTS])  # then no group
+
+    assert result.output.count("Add tags to each Hold? [y/N]") == 1
+    assert (questions.Question.TAGS.label in result.output) == bool(tags)
+    assert stack.saved[0].get("tags") == expected
+
+
+def test_a_guided_notify_add_says_it_has_no_tags_and_asks_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    stack = StackSession(monkeypatch)
+    stack.free = 100
+    result = run(["add"], ["train", "notify", *CANDIDATE_DEFAULTS])
+
+    line = "Notify mode has no per-Request tags: its Probes carry only the stack's extra tags and AleRTX's own."
+    assert result.output.count(line) == 1
+    assert "tag" not in result.output.replace(line, "").lower()
+    assert "tags" not in stack.saved[0]
+
+
+def test_a_guided_edit_of_a_tagged_hold_asks_to_keep_the_tags_not_to_add_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    stack = StackSession(monkeypatch)
+    stack.free = 100
+    item = request_fields.candidate("g5.xlarge:1:us-east-1", False)
+    stack.saved.append(dict(name="train", mode="hold", tags={"team": "ml"}, candidates=[item]))
+    result = run(["edit", "train"], ["", "", "", "", "", "", "", "", "", "", "", "yes"])
+
+    assert "Keep these Hold tags? [Y/n]" in result.output
+    assert questions.Question.ADD_TAGS.label not in result.output
+    assert stack.saved[0]["tags"] == {"team": "ml"}
+
+
+def reference_session(monkeypatch: pytest.MonkeyPatch, tags: dict[str, str]) -> StackSession:
+    """A stack whose region offers one reservation to copy, cr-0123456789abcdef0, with ``tags``."""
+    stack = StackSession(monkeypatch)
+    stack.free = 100
+
+    def read(session: Any, found: Any, alias: str, op: str, *args: Any, **fields: Any) -> dict[str, Any]:
+        if fields.get("references"):
+            return {"references": [REFERENCE]}
+        if fields.get("like"):
+            return {"matching": "targeted", "reference": dict(
+                like=REFERENCE, instance_type="g5.xlarge", availability_zone_ids=["use1-az1"], tags=tags)}
+        return stack.invoke(session, found, alias, op, *args, **fields)
+
+    monkeypatch.setattr(requests, "invoke", read)
+    return stack
+
+
+REFERENCE = "cr-0123456789abcdef0"
+
+
+@pytest.mark.parametrize("answers,expected", [([""], {}), (["y", "team=gpu", ""], {"team": "gpu"})])
+def test_a_hold_reference_with_no_tags_asks_whether_to_add_copied_tags(
+    monkeypatch: pytest.MonkeyPatch, answers: list[str], expected: dict[str, str]
+) -> None:
+    stack = reference_session(monkeypatch, {})
+    flags = ["--name", "train", "--mode", "hold", "--ends", "8h", "--matching", "targeted", "--tag", "pool=gpu",
+             "--schedule", "continuous", "--no-partial"]
+    # No group; the reference; count, region, type, platform, tenancy, placement group; then the AZ and another.
+    result = run(["add", *flags], ["", REFERENCE, *([""] * 6), *answers, "", "", "", "yes", ""])
+
+    assert result.output.count("Add tags to this Candidate's Holds? [y/N]") == 1
+    assert (questions.Question.COPIED_TAGS.label in result.output) == bool(expected)
+    assert stack.saved[0]["candidates"][0]["tags"] == expected
+
+
+def test_a_notify_reference_keeps_its_copied_tags_and_asks_nothing_about_tags(monkeypatch: pytest.MonkeyPatch) -> None:
+    stack = reference_session(monkeypatch, {"team": "gpu"})
+    flags = ["--name", "train", "--mode", "notify", "--schedule", "continuous", "--no-partial"]
+    # The reference; count, region, type, platform, tenancy, placement group; then the AZ and another.
+    result = run(["add", *flags], [REFERENCE, *([""] * 6), "", "", "", "yes", ""])
+
+    line = "Notify mode has no per-Request tags: its Probes carry only the stack's extra tags and AleRTX's own."
+    transcript = result.output.split("Save this Request?")[0]  # every question and the preview, up to the confirmation
+    assert "Candidate 1:" in transcript and "train  notify" in transcript
+    assert transcript.count(line) == 1
+    assert "tag" not in transcript.replace(line, "").lower(), result.output
+    assert stack.saved[0]["candidates"][0]["tags"] == {"team": "gpu"}
+    assert "tags={'team': 'gpu'}" in requests.summary(stack.saved[0], 0)  # the listing line still shows them
+
+
+@pytest.mark.parametrize("mode", ["notify", "hold"])
+def test_a_reference_review_prints_help_only_above_a_question_it_asks(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    stack = reference_session(monkeypatch, {"team": "gpu"})
+    flags = ["--name", "train", "--mode", mode, "--schedule", "continuous", "--no-partial",
+             "--candidate", "g5.xlarge:2:us-east-1:use1-az1", "--like", REFERENCE, "--platform", "Linux/UNIX"]
+    if mode == "hold":
+        flags += ["--ends", "8h", "--matching", "targeted", "--tag", "pool=gpu"]
+    # (No group;) type, tenancy, placement group, (copied tags,) AZ and AZ IDs; save; no other Request.
+    result = run(["add", *flags], [*([""] * (7 if mode == "hold" else 5)), "yes", ""])
+
+    lines = result.output.splitlines()
+    for question in questions.Question:
+        for line in {explanation(question, m) for m in ("notify", "hold")}:
+            first = line.splitlines()[0]
+            for at in (i for i, printed in enumerate(lines) if printed == first):
+                assert lines[at + len(line.splitlines())].startswith(question.label), (question, result.output)
+    assert explanation(questions.Question.TYPE) in result.output  # reviewed, so asked
+    assert explanation(questions.Question.PLATFORM) not in result.output  # given as a flag
+    assert stack.saved[0]["candidates"][0]["tags"] == {"team": "gpu"}
+
+
+def explanation(question: questions.Question, mode: str = "hold") -> str:
+    return question.help[mode] if isinstance(question.help, dict) else question.help
+
+
+def test_a_guided_add_explains_each_question_once_just_above_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    stack = StackSession(monkeypatch)
+    stack.free = 100
+    Q = questions.Question
+    result = run(["add"], [
+        "train", "hold", "open", "", "y", "team=ml", "", "",  # name, mode, end, matching, one tag, no group
+        "", "", "2", "", "y", "use1-az1", "", "y",  # schedule; Candidate 1 in use1-az1; another
+        "g5.xlarge", "2", "", "n", "", "n", "yes", "",  # Candidate 2; save; no other Request
+    ])
+    asked = [Q.NAME, Q.MODE, Q.END, Q.MATCH, Q.ADD_TAGS, Q.GROUPS, Q.SCHEDULE, Q.TYPE, Q.COUNT, Q.REGION,
+             Q.SPECIFIC, Q.ZONES, Q.PARTIAL, Q.ANOTHER]
+    for question in asked:
+        line = explanation(question)
+        assert result.output.count(line) == 1, (question, result.output)
+        assert f"{line}\n{question.label}" in result.output, (question, result.output)
+    assert explanation(Q.TAGS) not in result.output  # the add question explained the tags
+
+
+def test_flag_given_values_and_yes_print_no_help(monkeypatch: pytest.MonkeyPatch) -> None:
+    stack = StackSession(monkeypatch)
+    stack.free = 100
+    Q = questions.Question
+    flags = ["--name", "train", "--mode", "hold", "--ends", "8h", "--schedule", "continuous"]
+    result = run(["add", *flags], ["", "", "", "", "", "", "", "", "yes", ""])
+    for question in (Q.NAME, Q.MODE, Q.END, Q.SCHEDULE):
+        assert explanation(question) not in result.output, question
+    assert explanation(Q.MATCH) in result.output and explanation(Q.TYPE) in result.output
+
+    result = run(["add", *flags, "--candidate", "g5.xlarge:2:us-east-1", "--yes"], [])
+    assert not [q for q in Q if explanation(q) in result.output]
+
+
+def accepted_request(**fields: Any) -> bool:
+    candidate = dict(instance_type="g6e.xlarge", instance_count=1, region="us-east-1", partial=False)
+    raw = dict(name="training", mode="hold", candidates=[candidate | fields.pop("candidate", {})], **fields)
+    return isinstance(validation.validate_request(raw), dict) and not validation.zone_errors(raw)
+
+
+def accepted_schedule(text: str) -> bool:
+    raw: dict[str, Any] = dict(name="training", mode="notify",
+                               candidates=[request_fields.candidate("g6e.xlarge:1:us-east-1", False)])
+    request_fields.set_schedule(raw, text)
+    return not validation.settings_errors(raw) and accepted_request(**{k: v for k, v in raw.items() if k == "search_schedule"})
+
+
+def accepted_end(text: str) -> bool:
+    end = request_fields.hold_end(text)
+    future = end["kind"] != "deadline" or datetime.fromisoformat(end["deadline"]) > datetime.now(UTC)
+    return future and not validation.settings_errors({"hold_end": end}) and accepted_request(hold_end=end)
+
+
+def accepted_tag(text: str) -> bool:
+    key, value = request_fields.tag(text)
+    return not validation.check_hold_tags({key: value}) and accepted_request(tags={key: value})
+
+
+def accepted_copied_tag(text: str) -> bool:
+    key, value = request_fields.tag(text)
+    return accepted_request(candidate=dict(tags={key: value}))
+
+
+Q = questions.Question
+EXAMPLES = [
+    (Q.NAME, "training", validation.valid_name),
+    *[(Q.END, end, accepted_end) for end in ("open", "8h", questions.DEADLINE_EXAMPLE)],
+    (Q.ADD_TAGS, "workload=training", accepted_tag),
+    (Q.TAGS, "workload=training", accepted_tag),
+    (Q.GROUPS, "gpu-training", lambda text: not validation.check_groups([text]) and accepted_request(groups=[text])),
+    (Q.SCHEDULE, "MON-FRI 09:00-18:00 Europe/Paris", accepted_schedule),
+    (Q.SCHEDULE, "continuous", accepted_schedule),
+    *[(Q.PLATFORM, p, lambda text: accepted_request(candidate=dict(platform=text))) for p in ("Linux/UNIX", "Windows")],
+    *[(Q.TENANCY, t, lambda text: accepted_request(candidate=dict(tenancy=text))) for t in ("default", "dedicated")],
+    (Q.GROUP, "arn:aws:ec2:us-east-1:123456789012:placement-group/my-cluster",
+     lambda text: accepted_request(candidate=dict(placement_group_arn=text))),
+    (Q.ADD_COPIED_TAGS, "project=training", accepted_copied_tag),
+    (Q.COPIED_TAGS, "project=training", accepted_copied_tag),
+    (Q.TYPE, "g6e.xlarge", lambda text: accepted_request(candidate=dict(instance_type=request_fields.instance_type(text)))),
+    (Q.COUNT, "1", lambda text: accepted_request(candidate=dict(instance_count=request_fields.instance_count(text)))),
+    (Q.REGION, "us-east-1", lambda text: accepted_request(candidate=dict(region=text))),
+    *[(q, z, lambda text: accepted_request(candidate=dict(availability_zone_ids=request_fields.zone_ids(text))))
+      for q, z in ((Q.SPECIFIC, "use1-az1"), (Q.ZONES, "use1-az1,use1-az4"))],
+]
+
+
+@pytest.mark.parametrize("question,example,accepted", EXAMPLES, ids=[f"{q.name}:{e}" for q, e, _ in EXAMPLES])
+def test_each_example_in_the_help_is_accepted_by_its_parser(
+    question: questions.Question, example: str, accepted: Callable[[str], bool]
+) -> None:
+    assert example in explanation(question)
+    assert accepted(example)
+
+
+def test_the_az_example_in_the_help_passes_the_offered_zone_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    stack = StackSession(monkeypatch)
+    stack.free = 100
+    stack.zones = {"use1-az1": "us-east-1b", "use1-az4": "us-east-1a"}
+    example = "use1-az1,use1-az4"
+    assert example in explanation(Q.ZONES)
+
+    run(["add"], ["train", "notify", "", "", "", "", "y", example, "n", "yes", ""])
+
+    assert stack.saved[0]["candidates"][0]["availability_zone_ids"] == ["use1-az1", "use1-az4"]
+
+
+AFTER_END = ["", "n", "", *CANDIDATE_DEFAULTS]  # matching, no tags, no group; then the Candidate defaults
+
+
+def test_a_guided_hold_add_has_no_default_end_and_asks_again_on_enter(monkeypatch: pytest.MonkeyPatch) -> None:
+    stack = StackSession(monkeypatch)
+    stack.free = 100
+    result = CliRunner().invoke(main, ["request", "add"], input="\n".join(["train", "hold", "", ""]) + "\n")
+
+    assert result.exit_code, result.output  # the input ends while Hold end still waits for an answer
+    assert result.output.count("Hold end: ") == 3, result.output
+    assert "Hold end [" not in result.output
+    assert not stack.saved
+
+
+@pytest.mark.parametrize("typed,end", [("8h", {"kind": "duration", "hours": 8}), ("open", {"kind": "open"})])
+def test_a_guided_hold_add_saves_the_end_typed_after_an_empty_answer(
+    monkeypatch: pytest.MonkeyPatch, typed: str, end: dict[str, Any]
+) -> None:
+    stack = StackSession(monkeypatch)
+    stack.free = 100
+    result = run(["add"], ["train", "hold", "", typed, *AFTER_END])
+
+    assert result.output.count("Hold end: ") == 2
+    assert stack.saved[0]["hold_end"] == end
+
+
+def test_the_hold_end_help_says_billing_lasts_until_the_reservation_ends(monkeypatch: pytest.MonkeyPatch) -> None:
+    help = explanation(questions.Question.END)
+
+    assert len(help.splitlines()) <= 2
+    assert "AWS bills it until then" not in help
+    assert "AWS bills until the reservation ends: a timed Hold can bill up to about one hour after this time." in help
+    assert "open bills until you run alertx release and the cancel succeeds." in help
+
+
+def test_the_mode_help_says_a_repeat_notify_find_sends_no_new_email() -> None:
+    help = explanation(questions.Question.MODE)
+
+    assert help.startswith(
+        "notify: AleRTX emails you an Alert when it finds capacity, "
+        "but a repeat find after the Cooldown sends no new email. "
+    )
+
+
+def test_the_cost_before_the_save_is_not_called_worst_case_as_it_leaves_out_cancellation_delays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stack = StackSession(monkeypatch)
+    stack.free = 100
+    result = run(["add"], ["train", "hold", "8h", *AFTER_END])
+
+    assert "Worst-case" not in result.output
+    assert "Cost formula (On-Demand rates, without cancellation delays):\n" in result.output
+    assert "  g4dn.xlarge in us-east-1: 8 hours × 1 instance × hourly On-Demand rate in total\n" in result.output
+
+
+def test_a_guided_edit_keeps_the_hold_end_as_its_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    stack = StackSession(monkeypatch)
+    stack.free = 100
+    candidate = request_fields.candidate("g6e.xlarge:1:us-east-1", False)
+    stack.saved.append(dict(name="train", mode="hold", hold_end={"kind": "duration", "hours": 8}, candidates=[candidate]))
+    # Mode, end, matching, tags, groups, schedule; then type, count, region, AZ and another.
+    result = run(["edit", "train"], [""] * 6 + [""] * 5 + ["yes"])
+
+    assert "Hold end [8h]: " in result.output
+    assert stack.saved[0]["hold_end"] == {"kind": "duration", "hours": 8}

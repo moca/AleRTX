@@ -44,6 +44,16 @@ def default_name(session: Any, region: str | None) -> str:
     return str(names[0]) if len(names) == 1 else "alertx"
 
 
+class NeedsHomeRegion(click.ClickException):
+    """A new stack whose home region nothing tells: no record, no bucket, no region given or default."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(
+            f"Can't tell the home region of the new stack {name}: this login has no default region. "
+            "Supply --home-region, or set AWS_DEFAULT_REGION."
+        )
+
+
 RECORD_TYPES: dict[str, tuple[tuple[type, ...], str]] = {
     "name": ((str,), "a string"),
     "account": ((str,), "a string"),
@@ -168,13 +178,16 @@ def resolve_stack(
         raise click.ClickException(
             f"Existing bucket {bucket} has no stack record. Verify ownership and use --state-bucket to adopt it as user-owned."
         )
+    first = actual or region or session.region_name
+    if not (remote or local or first):
+        raise NeedsHomeRegion(name)
     record = (
         remote
         or local
         or dict(
             name=name,
             account=account,
-            region=actual or region or session.region_name,
+            region=first,
             bucket=bucket,
             bucket_created=not actual,
         )

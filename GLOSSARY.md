@@ -85,7 +85,7 @@ The days and Slots when a Request can start a new Probe, in the Request's config
 A local time interval in a Search schedule, from its start time up to its end time. A Slot that crosses midnight belongs to the day it starts.
 
 **Cooldown**:
-The time after a successful Probe during which that Request is not probed again.
+The time after a successful Notify Probe during which that Candidate is not probed again.
 _Avoid_: Quiet period, snooze, backoff
 
 **Lease**:

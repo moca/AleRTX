@@ -21,7 +21,7 @@ AWS has no API that says "4 GPUs are free now". You must reserve them to know. A
 You need [uv](https://docs.astral.sh/uv/getting-started/installation/), [Terraform](https://developer.hashicorp.com/terraform/install) 1.10 or later, and an AWS login that can create IAM roles ([permissions](docs/admin-permissions.md)).
 
 ```sh
-uv tool install 'git+https://github.com/moca/AleRTX@v2.1.0'
+uv tool install 'git+https://github.com/moca/AleRTX@v2.1.1'
 ```
 
 1. **Deploy the stack.** The stack is the set of AWS resources that AleRTX uses in your account. It has two Lambdas. A schedule runs the Cycle Lambda. The CLI calls the settings Lambda. The stack also has two tables, an alert topic, an alarm and IAM roles. `alertx deploy` creates it with Terraform.
@@ -80,7 +80,7 @@ uv tool install 'git+https://github.com/moca/AleRTX@v2.1.0'
 
 ## Use cases
 
-AleRTX does not pick the instance type. Use the type that your workload needs. g6e.xlarge costs $1.861 an hour in us-east-1 and $2.327 in eu-central-1 (On-Demand, 2026-11-30, [AWS](https://aws.amazon.com/ec2/pricing/on-demand/)).
+AleRTX does not pick the instance type. Use the type that your workload needs. g6e.xlarge costs $1.861 an hour in us-east-1 and $2.327 in eu-central-1 (On-Demand, 2026-12-02, [AWS](https://aws.amazon.com/ec2/pricing/on-demand/)).
 
 **A second Hold.** A removed Request can keep its Hold. A new hold Request with the same name can then create a second, billed Hold.
 
@@ -125,7 +125,7 @@ With `--partial`, your team can start with fewer instances. In each zone in turn
 <summary>Interactive output</summary>
 
 ```text
-Worst-case daily cost (On-Demand rates):
+Cost formula (On-Demand rates, without cancellation delays):
 At most one Candidate can hold.
   g6e.xlarge in us-east-1: 8 hours × 4 instances × hourly On-Demand rate in total
 training  hold  holds 8h  open matching  1. g6e.xlarge × 4 us-east-1, any AZ, partial
