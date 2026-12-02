@@ -82,7 +82,7 @@ This example has two Requests: a hold Request `training` that has its Hold, and 
 
 ```text
 Stack alertx: account 123456789012, us-east-1, Probe every 5 min, last Probe 2026-11-28T19:26:00+00:00
-Alert email: not confirmed. Alerts are not delivered until you click Confirm subscription in the email from AWS Notifications. To send it again: alertx deploy
+Alert email: not confirmed. AWS does not deliver Alerts to this address until you click Confirm subscription in the email from AWS Notifications. To send it again: alertx deploy
 
 Requests:
   g6e-notify (notify, Request id 2): searching
@@ -110,7 +110,7 @@ A hold Request is finished when it gets its Hold: AleRTX does not search for it 
 
 `A hold Probe is not settled yet: AWS may already bill a reservation for <name>` appears below the Holds. A Create was sent, but AleRTX has not seen its result yet. The reservation can exist in AWS before it is under Holds. Run `alertx status` again after the next Cycle.
 
-The `Alert email` line is about the configured alert email only, and appears only when there is something to say. Other subscriptions on the topic do not count. `not confirmed` means that AWS drops every Alert until you confirm the subscription. The link in the email is valid for 2 days. After 48 hours, AWS deletes an unconfirmed subscription, so the address shows as not subscribed. `alertx deploy` offers to send it again, or to subscribe it again. `Alert email: <address> is not subscribed to the alert topic` means that no Alert reaches it: run `alertx deploy` to subscribe it again. `Alert email: unknown (<reason>)` means that the CLI could not read the subscriptions, for example without `sns:ListSubscriptionsByTopic`. It also means that the CLI could not tell which address is configured. Then the saved settings are missing, invalid or not readable, and the stack record may be stale. The rest of the status is shown in all cases. `Other subscriptions on the topic: <n>` counts the other endpoints, such as an old address that is still pending. With no alert email configured, status says nothing of it.
+The `Alert email` line is about the configured alert email only, and appears only when there is something to say. Other subscriptions on the topic do not count. `not confirmed` means that AWS does not deliver Alerts to this address until you confirm. The link in the email is valid for 2 days. After 48 hours, AWS deletes an unconfirmed subscription, so the address shows as not subscribed. `alertx deploy` offers to send it again, or to subscribe it again. `Alert email: <address> is not subscribed to the alert topic` means that no Alert reaches it: run `alertx deploy` to subscribe it again. `Alert email: unknown (<reason>)` means that the CLI could not read the subscriptions, for example without `sns:ListSubscriptionsByTopic`. It also means that the CLI could not tell which address is configured. Then the saved settings are missing, invalid or not readable, and the stack record may be stale. The rest of the status is shown in all cases. `Other subscriptions on the topic: <n>` counts the other endpoints, such as an old address that is still pending. With no alert email configured, status says nothing of it.
 
 ## `alertx request ls`
 

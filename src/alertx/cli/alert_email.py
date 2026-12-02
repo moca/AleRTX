@@ -42,8 +42,8 @@ class AlertEmail:
         """What ``status`` and ``deploy`` say of it, if anything; ``deploy``: the command that
         sends the confirmation again."""
         if self.state == "pending":
-            return ("Alert email: not confirmed. Alerts are not delivered until you click Confirm subscription "
-                    f"in the email from AWS Notifications. To send it again: {deploy}")
+            return ("Alert email: not confirmed. AWS does not deliver Alerts to this address until you click "
+                    f"Confirm subscription in the email from AWS Notifications. To send it again: {deploy}")
         if self.state == "missing":
             return (f"Alert email: {self.email} is not subscribed to the alert topic, so no Alert reaches it. "
                     f"To subscribe it again: {deploy}")

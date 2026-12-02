@@ -1031,7 +1031,7 @@ def confirmed(response: dict[str, Any]) -> None:
 INTERACTIVE = "\n".join(["", "", "y", *[""] * 5, "y"]) + "\n"  # name, region, identity, settings, apply
 
 
-UNCONFIRMED = ("Alert email: not confirmed. Alerts are not delivered until you click Confirm subscription "
+UNCONFIRMED = ("Alert email: not confirmed. AWS does not deliver Alerts to this address until you click Confirm subscription "
                "in the email from AWS Notifications. To send it again: alertx deploy")
 
 
