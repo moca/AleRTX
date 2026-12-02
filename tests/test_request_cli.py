@@ -617,11 +617,11 @@ def test_rm_keeps_live_hold_and_add_warns_before_a_second_hold(world: World, set
     [reservation] = world.reservations()
     reservation_id = reservation["CapacityReservationId"]
     removed = alertx("request", "rm", "train", "--yes")
-    warning, removed_line, _ = removed.output.partition("Removed train")
+    removal_warning, removed_line, _ = removed.output.partition("Removed train")
     assert removed.exit_code == 0 and removed_line, removed.output
-    assert reservation_id in warning and "alertx release train" in warning
-    assert "AWS bills it until it ends. Removing the Request does not end it" in warning
-    assert "[y/N]" not in warning
+    assert reservation_id in removal_warning and "alertx release train" in removal_warning
+    assert "AWS bills it until it ends. Removing the Request does not end it" in removal_warning
+    assert "[y/N]" not in removal_warning
     assert reservation_id in alertx("request", "ls").output
     assert world.reservations()[0]["State"] == "active"
     declined = alertx(*args)
