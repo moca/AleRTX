@@ -1,45 +1,65 @@
 """The stack's alert email subscription, as SNS reports it: ``alertx status`` and ``alertx deploy``
-warn while it is unconfirmed, because SNS drops every Alert sent to it meanwhile.
+warn while the configured address is unconfirmed or missing, because SNS delivers no Alert to it
+meanwhile.
+
+The configured address is the stack setting ``alert_email``. Terraform subscribes it to the
+stack's topic with protocol ``email`` (terraform/main.tf). Only that subscription counts: an old
+address that is still pending, or another endpoint someone added, is not the alert email.
 
 AWS keeps an email subscription ``PendingConfirmation`` until its link is clicked. Its token
 lasts about 2 to 3 days. A Subscribe with the same topic, protocol and endpoint sends a new
 confirmation email for a pending subscription.
 """
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
+import click
 from botocore.exceptions import BotoCoreError, ClientError
 
-from . import stacks
+from . import bucket, stacks
 
-EMAIL = ("email", "email-json")
+PROTOCOL = "email"
 PENDING = "PendingConfirmation"
-NOT_CONFIRMED = ("Alert email: not confirmed. Alerts are not delivered until you click Confirm subscription "
-                 "in the email from AWS Notifications. To send it again: alertx deploy")
 
 
 @dataclass(frozen=True)
 class AlertEmail:
     state: str
-    """``pending`` (some email subscription is unconfirmed), ``confirmed``, ``none`` (no email
-    subscription) or ``unknown`` (the read failed)."""
+    """Of the configured address: ``confirmed``, ``pending``, ``missing`` (no subscription of it
+    on the topic), ``unknown`` (the read failed) or ``none`` (no alert email is configured)."""
+    email: str | None = None
+    """The configured address."""
+    topic: str = ""
     reason: str = ""
     """Why it is unknown."""
-    pending: tuple[dict[str, str], ...] = ()
-    """The unconfirmed subscriptions, as SNS lists them."""
+    others: int = 0
+    """The other subscriptions on the topic, of any protocol."""
 
-    def line(self) -> str | None:
-        """What ``status`` and ``deploy`` say of it, if anything."""
+    def line(self, deploy: str) -> str | None:
+        """What ``status`` and ``deploy`` say of it, if anything; ``deploy``: the command that
+        sends the confirmation again."""
         if self.state == "pending":
-            return NOT_CONFIRMED
+            return ("Alert email: not confirmed. Alerts are not delivered until you click Confirm subscription "
+                    f"in the email from AWS Notifications. To send it again: {deploy}")
+        if self.state == "missing":
+            return (f"Alert email: {self.email} is not subscribed to the alert topic, so no Alert reaches it. "
+                    f"To subscribe it again: {deploy}")
         if self.state == "unknown":
             return f"Alert email: unknown ({self.reason})"
         return None
 
     def to_json(self) -> dict[str, Any]:
-        return {"state": self.state, **({"reason": self.reason} if self.reason else {}),
-                "pending": [s["Endpoint"] for s in self.pending]}
+        return {"state": self.state, "email": self.email, **({"reason": self.reason} if self.reason else {}),
+                "pending": [self.email] if self.state == "pending" else [], "other_subscriptions": self.others}
+
+
+def subscribing(changes: list[dict[str, Any]]) -> bool:
+    """Whether a Terraform plan's resource ``changes`` create the alert email subscription:
+    then the apply subscribes the address, and SNS sends its confirmation email."""
+    return any(re.search(r"\baws_sns_topic_subscription\.alert_email(\[0\])?$", c.get("address", ""))
+               and "create" in c.get("change", {}).get("actions", []) for c in changes)
 
 
 def topic_arn(stack: stacks.Stack) -> str:
@@ -47,26 +67,56 @@ def topic_arn(stack: stacks.Stack) -> str:
     return stack.outputs.get("alert_topic_arn") or f"arn:aws:sns:{stack.region}:{stack.account}:{stack.name}-alerts"
 
 
-def read(session: Any, stack: stacks.Stack, topic: str | None = None) -> AlertEmail:
-    """The email subscriptions of the stack's topic (``sns:ListSubscriptionsByTopic``). Never
-    raises: a denied or failed read is ``unknown``, with its reason."""
+def configured(session: Any, stack: stacks.Stack) -> tuple[str | None, str]:
+    """The stack's configured alert email, and why it is unknown if it is: from the stack
+    record, where each deploy since 2.1.1 writes it; for an older record, from the saved
+    settings (``<name>/terraform.tfvars.json``), which an operator login may not read."""
+    if stack.alert_email is not None:
+        return stack.alert_email or None, ""
+    key = f"{stack.name}/terraform.tfvars.json"
+    try:
+        saved = bucket.read_record(session.client("s3", region_name=stack.region), stack.bucket, key, stack.account)
+    except (BotoCoreError, ClientError, OSError, ValueError, click.ClickException) as exc:
+        saved = None
+        why = str(exc)
+    else:
+        why = "access denied"
+    if saved is None:
+        return None, f"the saved settings s3://{stack.bucket}/{key} could not be read ({why}); run alertx deploy"
+    email = saved.get("alert_email")
+    return (email if isinstance(email, str) else None), ""
+
+
+def unknown(reason: str, email: str | None = None) -> AlertEmail:
+    return AlertEmail("unknown", email, reason=reason)
+
+
+def read(session: Any, stack: stacks.Stack, email: str | None) -> AlertEmail:
+    """The state of the configured address ``email`` on the stack's topic
+    (``sns:ListSubscriptionsByTopic``); no read if none is configured. Never raises: a denied
+    or failed read is ``unknown``, with its reason."""
+    if not email:
+        return AlertEmail("none")
+    topic = topic_arn(stack)
     try:
         sns = session.client("sns", region_name=stack.region)
-        pages = sns.get_paginator("list_subscriptions_by_topic").paginate(TopicArn=topic or topic_arn(stack))
-        emails = [s for page in pages for s in page.get("Subscriptions", []) if s.get("Protocol") in EMAIL]
+        pages = sns.get_paginator("list_subscriptions_by_topic").paginate(TopicArn=topic)
+        listed = [s for page in pages for s in page.get("Subscriptions", [])]
     except ClientError as exc:
         error = exc.response.get("Error", {})
-        return AlertEmail("unknown", f"{error.get('Code', 'error')}: {error.get('Message', '')}".rstrip(": "))
+        return unknown(f"{error.get('Code', 'error')}: {error.get('Message', '')}".rstrip(": "), email)
     except (BotoCoreError, OSError, ValueError) as exc:
-        return AlertEmail("unknown", str(exc) or type(exc).__name__)
-    pending = tuple(s for s in emails if s.get("SubscriptionArn") == PENDING)
-    if pending:
-        return AlertEmail("pending", pending=pending)
-    return AlertEmail("confirmed" if emails else "none")
+        return unknown(str(exc) or type(exc).__name__, email)
+    own = [s for s in listed if s.get("Protocol") == PROTOCOL and s.get("Endpoint") == email]
+    others = len(listed) - len(own)
+    if any(s.get("SubscriptionArn") != PENDING for s in own):
+        return AlertEmail("confirmed", email, topic, others=others)
+    return AlertEmail("pending" if own else "missing", email, topic, others=others)
 
 
-def resend(session: Any, stack: stacks.Stack, subscription: dict[str, str]) -> None:
-    """Ask SNS to send the confirmation email again: Subscribe with the same topic, protocol
-    and endpoint (``sns:Subscribe``)."""
+def resend(session: Any, stack: stacks.Stack, email: AlertEmail) -> None:
+    """Ask SNS to send the confirmation email again to the configured address: Subscribe with
+    the stack's topic, protocol ``email`` and that endpoint (``sns:Subscribe``)."""
+    assert email.state == "pending" and email.email
     session.client("sns", region_name=stack.region).subscribe(
-        TopicArn=subscription["TopicArn"], Protocol=subscription["Protocol"], Endpoint=subscription["Endpoint"])
+        TopicArn=email.topic, Protocol=PROTOCOL, Endpoint=email.email)

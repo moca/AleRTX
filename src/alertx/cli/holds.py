@@ -190,7 +190,8 @@ def status(stack: str | None, as_json: bool) -> None:
     found, alias = deployed(session, stack)
     answer = asked(session, found, alias, "status")
     answer = {k: v for k, v in answer.items() if k not in ("api", "ok")}
-    email = alert_email.read(session, found)
+    configured, why = alert_email.configured(session, found)
+    email = alert_email.unknown(why) if why else alert_email.read(session, found, configured)
     if as_json:
         answer["alert_email"] = email.to_json()
         click.echo(json.dumps(answer, indent=2))
@@ -201,7 +202,10 @@ def status(stack: str | None, as_json: bool) -> None:
             else ", last Probe time unknown" if probed else ", no Probe yet")
     lines = [f"Stack {about['name']}: account {about['account']}, {about['region']}, "
              f"Probe every {about['probe_frequency_minutes']} min{last}",
-             *filter(None, [email.line()]), *unread_document(answer), ""]
+             *filter(None, [email.line(f"alertx deploy{stacks.selector(session, found.name)}")]),
+             *([f"Other subscriptions on the topic: {email.others}"] if email.others and email.state != "unknown"
+               else []),
+             *unread_document(answer), ""]
     if answer["requests"]:
         lines.append("Requests:")
         for row in answer["requests"]:

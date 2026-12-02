@@ -85,6 +85,7 @@ def settings_lambda(world: World, monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
             settings_function_name="alertx-settings",
             settings_alias_arn=ALIAS.format(account=account),
         ),
+        alert_email="ops@example.org",
     ))
     routed = SettingsLambda()
     plain = boto3.Session

@@ -18,7 +18,7 @@ from test_request_cli import SettingsLambda, alertx, settings_lambda  # noqa: F4
 
 from alertx import settings
 from alertx.aws_faults import FaultLayer
-from alertx.cli import main
+from alertx.cli import main, stacks
 from alertx.engine import RELEASE_CLEANUP_SECONDS
 from alertx.store import DynamoStateStore
 from alertx.timing import CALL_SECONDS, RETURN_SECONDS
@@ -657,19 +657,101 @@ def cli_faults(settings_lambda: SettingsLambda, monkeypatch: pytest.MonkeyPatch)
     return layer
 
 
+def confirming(topic: str, endpoint: str) -> Any:
+    """A listing edit that shows ``endpoint`` confirmed: the emulator cannot click the link, its
+    token is in the mail."""
+
+    def confirmed(page: dict[str, Any]) -> None:
+        for s in page["Subscriptions"]:
+            if s["Endpoint"] == endpoint:
+                s["SubscriptionArn"] = f"{topic}:0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b"
+
+    return confirmed
+
+
 def test_status_says_nothing_of_a_confirmed_alert_email(world: World, cli_faults: FaultLayer) -> None:
     boto3.client("sns").subscribe(TopicArn=world.topic_arn, Protocol="email", Endpoint="ops@example.org")
-
-    def confirmed(page: dict[str, Any]) -> None:  # the emulator cannot click the link: its token is in the mail
-        for s in page["Subscriptions"]:
-            s["SubscriptionArn"] = f"{world.topic_arn}:0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b"
-
-    cli_faults.edit_response("ListSubscriptionsByTopic", confirmed, cycles=[0])
+    cli_faults.edit_response("ListSubscriptionsByTopic", confirming(world.topic_arn, "ops@example.org"), cycles=[0])
 
     shown = alertx("status")
 
     assert shown.exit_code == 0, shown.output
     assert "Alert email" not in shown.output
+
+
+def test_status_reports_the_configured_address_confirmed_beside_an_old_pending_one(
+    world: World, cli_faults: FaultLayer
+) -> None:
+    for endpoint in ("old@example.org", "ops@example.org"):
+        boto3.client("sns").subscribe(TopicArn=world.topic_arn, Protocol="email", Endpoint=endpoint)
+    cli_faults.edit_response("ListSubscriptionsByTopic", confirming(world.topic_arn, "ops@example.org"), cycles=[0])
+
+    shown = alertx("status")
+    raw = json.loads(alertx("status", "--json").output)["alert_email"]
+
+    assert shown.exit_code == 0, shown.output
+    assert "Alert email" not in shown.output
+    assert "Other subscriptions on the topic: 2\n" in shown.output  # old@ and the World's queue
+    assert (raw["state"], raw["email"], raw["pending"]) == ("confirmed", "ops@example.org", [])
+
+
+def test_status_reports_the_configured_address_missing_beside_an_unrelated_confirmed_one(
+    world: World, cli_faults: FaultLayer
+) -> None:
+    boto3.client("sns").subscribe(TopicArn=world.topic_arn, Protocol="email", Endpoint="someone@example.org")
+    cli_faults.edit_response("ListSubscriptionsByTopic", confirming(world.topic_arn, "someone@example.org"),
+                             cycles=[0])
+
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert shown.output.splitlines()[1] == (
+        "Alert email: ops@example.org is not subscribed to the alert topic, so no Alert reaches it. "
+        "To subscribe it again: alertx deploy")
+    assert json.loads(alertx("status", "--json").output)["alert_email"]["state"] == "missing"
+
+
+def test_status_says_nothing_of_the_topic_when_no_alert_email_is_configured(
+    world: World, cli_faults: FaultLayer
+) -> None:
+    [key] = stacks.records()
+    stacks.save(dict(stacks.records()[key]) | {"alert_email": ""})
+    boto3.client("sns").subscribe(TopicArn=world.topic_arn, Protocol="email", Endpoint="someone@example.org")
+
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert "Alert email" not in shown.output and "Other subscriptions" not in shown.output
+    assert json.loads(alertx("status", "--json").output)["alert_email"]["state"] == "none"
+
+
+def test_status_on_a_record_from_before_finds_the_address_in_the_saved_settings(
+    world: World, cli_faults: FaultLayer
+) -> None:
+    [key] = stacks.records()
+    stacks.save({k: v for k, v in stacks.records()[key].items() if k != "alert_email"})
+    record = stacks.records()[key]
+    boto3.client("s3").put_object(Bucket=record["bucket"], Key="alertx/terraform.tfvars.json",
+                                  Body=json.dumps({"alert_email": "new@example.org"}).encode())
+    boto3.client("sns").subscribe(TopicArn=world.topic_arn, Protocol="email", Endpoint="ops@example.org")
+
+    raw = json.loads(alertx("status", "--json").output)["alert_email"]
+
+    assert (raw["state"], raw["email"]) == ("missing", "new@example.org")
+
+
+def test_status_says_unknown_when_an_older_records_saved_settings_cannot_be_read(
+    world: World, settings_lambda: SettingsLambda
+) -> None:
+    [key] = stacks.records()
+    stacks.save({k: v for k, v in stacks.records()[key].items() if k != "alert_email"})
+    settings_lambda.denied.add("GetObject")
+
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert shown.output.splitlines()[1].startswith(
+        "Alert email: unknown (the saved settings s3://alertx-tfstate-"), shown.output
 
 
 def test_status_says_unknown_and_goes_on_when_the_subscriptions_cannot_be_read(

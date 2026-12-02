@@ -159,6 +159,7 @@ def _deploy(
         )
     with terraform.apply_staged(s3, stack, settings) as staged:
         destructive = terraform.destructive_changes(staged.root)
+        subscribing = alert_email.subscribing(staged.changes())
         for operation, address in destructive:
             click.secho(f"WARNING: {operation} {address}", bold=True, err=True)
         if dry_run:
@@ -193,10 +194,11 @@ def _deploy(
                 last_deploy=datetime.now(UTC).isoformat(),
                 outputs=outputs,
                 alertx_version=current,
+                alert_email=settings.get("alert_email") or "",
             ).to_json()
             bucket.write(s3, storage, f"{name}/stack.json", record)
             stacks.save(record)
-    _check_alert_email(session, replace(stack, outputs=outputs), yes)
+    _check_alert_email(session, replace(stack, outputs=outputs), settings.get("alert_email"), yes, subscribing)
     click.echo(
         "Confirm the SNS email subscription: open the link in the email from AWS Notifications, then click "
         "Confirm subscription on the page; the page then says 'Subscription confirmed!'.\n"
@@ -204,25 +206,34 @@ def _deploy(
     )
 
 
-def _check_alert_email(session: Any, stack: stacks.Stack, yes: bool) -> None:
-    """After a successful apply: warn while the alert email is unconfirmed, as SNS drops the
-    Alerts sent to it meanwhile, and offer to send the confirmation again (not with --yes).
-    A failed read or resend is said, never raised: the apply succeeded."""
-    email = alert_email.read(session, stack)
-    if (line := email.line()) is None:
+def _check_alert_email(session: Any, stack: stacks.Stack, configured: str | None, yes: bool,
+                       subscribing: bool) -> None:
+    """After a successful apply: warn while the configured alert email is unconfirmed, as SNS
+    delivers no Alert to it meanwhile, and offer to send its confirmation again (not with
+    --yes). An apply that just subscribed it has just sent one: no offer then. A failed read
+    or resend, or the end of input at the offer, is said, never raised: the apply succeeded."""
+    if subscribing and configured:
+        click.echo(f"Alert email: AWS sent the confirmation email to {configured}.")
+        return
+    email = alert_email.read(session, stack, configured)
+    if (line := email.line(f"alertx deploy{stacks.selector(session, stack.name)}")) is None:
         return
     click.secho(line, bold=email.state == "pending")
     if email.state != "pending" or yes:
         return
-    if not click.confirm("Send the confirmation email again?", default=True):
+    try:
+        again = click.confirm("Send the confirmation email again?", default=True)
+    except click.Abort:  # the end of input: this prompt is optional, so it declines
+        click.echo()
+        again = False
+    if not again:
         return
-    for subscription in email.pending:
-        try:
-            alert_email.resend(session, stack, subscription)
-        except (BotoCoreError, ClientError) as exc:
-            click.echo(f"The confirmation email was not sent again: {exc}")
-            return
-    click.echo(f"Confirmation email sent again to {', '.join(s['Endpoint'] for s in email.pending)}.")
+    try:
+        alert_email.resend(session, stack, email)
+    except (BotoCoreError, ClientError) as exc:
+        click.echo(f"The confirmation email was not sent again: {exc}")
+        return
+    click.echo(f"Confirmation email sent again to {email.email}.")
 
 
 main.add_command(request)

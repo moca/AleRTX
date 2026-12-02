@@ -44,6 +44,15 @@ def default_name(session: Any, region: str | None) -> str:
     return str(names[0]) if len(names) == 1 else "alertx"
 
 
+def selector(session: Any, name: str) -> str:
+    """The ``--stack`` option a command needs to reach stack ``name``: none if it is the only
+    stack this machine records for the account (or, with none recorded, the default one)."""
+    known = records()
+    account = session.client("sts").get_caller_identity()["Account"] if known else None
+    names = {key.split("/", 1)[-1] for key in known if key.startswith(f"{account}/") or "/" not in key}
+    return "" if names == {name} or (not names and name == "alertx") else f" --stack {name}"
+
+
 RECORD_TYPES: dict[str, tuple[tuple[type, ...], str]] = {
     "name": ((str,), "a string"),
     "account": ((str,), "a string"),
@@ -54,6 +63,7 @@ RECORD_TYPES: dict[str, tuple[tuple[type, ...], str]] = {
     "alertx_version": ((str, type(None)), "a string or null"),
     "deployment_id": ((str, type(None)), "a string or null"),
     "outputs": ((dict,), "an object"),
+    "alert_email": ((str, type(None)), "a string or null"),
 }
 
 
@@ -70,6 +80,10 @@ class Stack:
     """Random, written by the deploy that first publishes the record, kept by later ones: what
     a teardown journal is bound to."""
     outputs: dict[str, str] = field(default_factory=dict)
+    alert_email: str | None = None
+    """The stack setting ``alert_email`` its last deploy applied, so that ``status`` needs no
+    more than the record to find it; "": none configured; None: not recorded (a record from an
+    earlier version), so ``status`` reads the saved settings."""
     arn: str = ""
     exists: bool = True
     recorded: bool = True
