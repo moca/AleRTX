@@ -50,6 +50,7 @@ REQUIRED = [
     ("bucket", "list_objects_v2", "s3:ListBucket", BUCKET),
     ("bucket", "list_object_versions", "s3:ListBucketVersions", BUCKET),
     ("bucket", "get_object", "s3:GetObject", f"{OBJECTS}/stack.json"),
+    ("alert_email", "get_object", "s3:GetObject", f"{OBJECTS}/terraform.tfvars.json"),
     ("bucket", "head_object", "s3:GetObject", f"{OBJECTS}/teardown.lock"),
     ("bucket", "put_object", "s3:PutObject", f"{OBJECTS}/deploy.lock"),
     ("bucket", "delete_object", "s3:DeleteObject", f"{OBJECTS}/deploy.lock"),
@@ -98,6 +99,12 @@ def blocks() -> list[str]:
 
 def policy() -> list[dict[str, Any]]:
     return [s for block in blocks() for s in json.loads(block)["Statement"]]
+
+
+def test_the_caller_table_names_the_settings_status_reads() -> None:
+    # status reads the saved settings for the alert email (src/alertx/cli/alert_email.py).
+    rows = [line for line in DOC.read_text().splitlines() if line.startswith("| `status`") and "GetObject" in line]
+    assert any("`<name>/terraform.tfvars.json`" in row for row in rows), rows
 
 
 def test_two_managed_policies_fit_the_longest_stack_name() -> None:

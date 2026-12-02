@@ -1073,4 +1073,6 @@ def test_the_documented_operator_policy_allows_every_call_status_makes(
     assert shown.exit_code == 0 and "Alert email: not confirmed" in shown.output, shown.output
     assert calls - {"sts:GetCallerIdentity"} == allowed  # GetCallerIdentity needs no permission
     [read] = [s for s in operator_policy() if s["Sid"] == "ReadTheAlertEmail"]
-    assert read["Resource"].endswith(":alertx-alerts")  # the stack's topic, as terraform/main.tf names it
+    # Exactly the stack's topic, as terraform/main.tf names it, in the example's account and region.
+    assert read == {"Sid": "ReadTheAlertEmail", "Effect": "Allow", "Action": "sns:ListSubscriptionsByTopic",
+                    "Resource": "arn:aws:sns:us-east-1:123456789012:alertx-alerts"}
