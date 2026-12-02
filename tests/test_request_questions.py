@@ -1,5 +1,7 @@
 import io
 import json
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -10,6 +12,7 @@ from click.testing import CliRunner, Result
 import pytest
 
 from alertx.cli import fields as request_fields
+from alertx import validation
 from alertx.cli import main, questions, requests
 
 
@@ -1150,3 +1153,99 @@ def test_a_reference_with_no_tags_asks_whether_to_add_copied_tags(
     assert result.output.count("Add tags to this Candidate's Holds? [y/N]") == 1
     assert (questions.Question.COPIED_TAGS.label in result.output) == bool(expected)
     assert stack.saved[0]["candidates"][0]["tags"] == expected
+
+
+def explanation(question: questions.Question, mode: str = "hold") -> str:
+    return question.help[mode] if isinstance(question.help, dict) else question.help
+
+
+def test_a_guided_add_explains_each_question_once_just_above_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    stack = StackSession(monkeypatch)
+    stack.free = 100
+    Q = questions.Question
+    result = run(["add"], [
+        "train", "hold", "", "", "y", "team=ml", "", "",  # name, mode, end, matching, one tag, no group
+        "", "", "2", "", "y", "use1-az1", "", "y",  # schedule; Candidate 1 in use1-az1; another
+        "g5.xlarge", "2", "", "n", "", "n", "yes", "",  # Candidate 2; save; no other Request
+    ])
+    asked = [Q.NAME, Q.MODE, Q.END, Q.MATCH, Q.ADD_TAGS, Q.GROUPS, Q.SCHEDULE, Q.TYPE, Q.COUNT, Q.REGION,
+             Q.SPECIFIC, Q.ZONES, Q.PARTIAL, Q.ANOTHER]
+    for question in asked:
+        line = explanation(question)
+        assert result.output.count(line) == 1, (question, result.output)
+        assert f"{line}\n{question.label}" in result.output, (question, result.output)
+    assert explanation(Q.TAGS) not in result.output  # the add question explained the tags
+
+
+def test_flag_given_values_and_yes_print_no_help(monkeypatch: pytest.MonkeyPatch) -> None:
+    stack = StackSession(monkeypatch)
+    stack.free = 100
+    Q = questions.Question
+    flags = ["--name", "train", "--mode", "hold", "--ends", "8h", "--schedule", "continuous"]
+    result = run(["add", *flags], ["", "", "", "", "", "", "", "", "yes", ""])
+    for question in (Q.NAME, Q.MODE, Q.END, Q.SCHEDULE):
+        assert explanation(question) not in result.output, question
+    assert explanation(Q.MATCH) in result.output and explanation(Q.TYPE) in result.output
+
+    result = run(["add", *flags, "--candidate", "g5.xlarge:2:us-east-1", "--yes"], [])
+    assert not [q for q in Q if explanation(q) in result.output]
+
+
+def accepted_request(**fields: Any) -> bool:
+    candidate = dict(instance_type="g6e.xlarge", instance_count=1, region="us-east-1", partial=False)
+    raw = dict(name="training", mode="hold", candidates=[candidate | fields.pop("candidate", {})], **fields)
+    return isinstance(validation.validate_request(raw), dict) and not validation.zone_errors(raw)
+
+
+def accepted_schedule(text: str) -> bool:
+    raw: dict[str, Any] = dict(name="training", mode="notify",
+                               candidates=[request_fields.candidate("g6e.xlarge:1:us-east-1", False)])
+    request_fields.set_schedule(raw, text)
+    return not validation.settings_errors(raw) and accepted_request(**{k: v for k, v in raw.items() if k == "search_schedule"})
+
+
+def accepted_end(text: str) -> bool:
+    end = request_fields.hold_end(text)
+    future = end["kind"] != "deadline" or datetime.fromisoformat(end["deadline"]) > datetime.now(UTC)
+    return future and not validation.settings_errors({"hold_end": end}) and accepted_request(hold_end=end)
+
+
+def accepted_tag(text: str) -> bool:
+    key, value = request_fields.tag(text)
+    return not validation.check_hold_tags({key: value}) and accepted_request(tags={key: value})
+
+
+def accepted_copied_tag(text: str) -> bool:
+    key, value = request_fields.tag(text)
+    return accepted_request(candidate=dict(tags={key: value}))
+
+
+Q = questions.Question
+EXAMPLES = [
+    (Q.NAME, "training", validation.valid_name),
+    *[(Q.END, end, accepted_end) for end in ("open", "8h", "90m", "2d", questions.DEADLINE_EXAMPLE)],
+    (Q.ADD_TAGS, "workload=training", accepted_tag),
+    (Q.TAGS, "workload=training", accepted_tag),
+    (Q.GROUPS, "gpu-training", lambda text: not validation.check_groups([text]) and accepted_request(groups=[text])),
+    (Q.SCHEDULE, "MON-FRI 09:00-18:00 Europe/Paris", accepted_schedule),
+    (Q.SCHEDULE, "continuous", accepted_schedule),
+    *[(Q.PLATFORM, p, lambda text: accepted_request(candidate=dict(platform=text))) for p in ("Linux/UNIX", "Windows")],
+    *[(Q.TENANCY, t, lambda text: accepted_request(candidate=dict(tenancy=text))) for t in ("default", "dedicated")],
+    (Q.GROUP, "arn:aws:ec2:us-east-1:123456789012:placement-group/my-cluster",
+     lambda text: accepted_request(candidate=dict(placement_group_arn=text))),
+    (Q.ADD_COPIED_TAGS, "project=training", accepted_copied_tag),
+    (Q.COPIED_TAGS, "project=training", accepted_copied_tag),
+    (Q.TYPE, "g6e.xlarge", lambda text: accepted_request(candidate=dict(instance_type=request_fields.instance_type(text)))),
+    (Q.COUNT, "1", lambda text: accepted_request(candidate=dict(instance_count=request_fields.instance_count(text)))),
+    (Q.REGION, "us-east-1", lambda text: accepted_request(candidate=dict(region=text))),
+    *[(q, z, lambda text: accepted_request(candidate=dict(availability_zone_ids=request_fields.zone_ids(text))))
+      for q, z in ((Q.SPECIFIC, "use1-az1"), (Q.ZONES, "use1-az1,use1-az4"))],
+]
+
+
+@pytest.mark.parametrize("question,example,accepted", EXAMPLES, ids=[f"{q.name}:{e}" for q, e, _ in EXAMPLES])
+def test_each_example_in_the_help_is_accepted_by_its_parser(
+    question: questions.Question, example: str, accepted: Callable[[str], bool]
+) -> None:
+    assert example in explanation(question)
+    assert accepted(example)
