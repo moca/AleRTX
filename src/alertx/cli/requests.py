@@ -171,7 +171,7 @@ def add(
             checked = check(raw)
             review_groups(session, found, checked, guided=True)
             questions.offer_increases(session, increases)  # the Request passed: groups too
-            click.echo(summary(checked, 0))
+            click.echo(summary(checked, 0, guided=True))
             if click.prompt("Save this Request? Type yes to save", default="no") != "yes":
                 return
             token = op_id or uuid.uuid4()
@@ -372,7 +372,7 @@ def ls(stack: str | None, as_json: bool) -> None:
         click.echo("\n".join(lines) or "No Requests. Add one with: alertx request add")
 
 
-def summary(raw: Any, index: int) -> str:
+def summary(raw: Any, index: int, *, guided: bool = False) -> str:
     """The document's Request ``index`` as one line: name, mode, Hold end, matching, schedule
     and its Candidates in order; or, for one the Cycle skips, its name and the reasons."""
     checked = validate_request(raw)
@@ -396,11 +396,13 @@ def summary(raw: Any, index: int) -> str:
             words.append(f"groups {', '.join(groups)}")
     if (when := checked.get("search_schedule")) is not None:
         words.append(f"searches {','.join(when['days'])} {','.join(when['slots'])} {when['timezone']}")
+    # The guided preview of a Notify Request leaves out the copied tags: it asks nothing about them.
+    hidden = {"tags"} if guided and checked["mode"] == "notify" else set()
     shown = []
     for number, c in enumerate(checked["candidates"], 1):
         where = ",".join(c.get("availability_zone_ids") or []) or "any AZ"
         partial = ", partial" if c["partial"] else ""
-        attributes = ", ".join(f"{key}={c[key]}" for key in REFERENCE_FIELDS if key in c)
+        attributes = ", ".join(f"{key}={c[key]}" for key in REFERENCE_FIELDS if key in c and key not in hidden)
         if attributes:
             partial += ", " + attributes
         shown.append(f"{number}. {c['instance_type']} × {c['instance_count']} {c['region']}, {where}{partial}")

@@ -1185,10 +1185,12 @@ def test_a_notify_reference_keeps_its_copied_tags_and_asks_nothing_about_tags(mo
     result = run(["add", *flags], [REFERENCE, *([""] * 6), "", "", "", "yes", ""])
 
     line = "Notify mode has no per-Request tags: its Probes carry only the stack's extra tags and AleRTX's own."
-    questions_asked = result.output.split("Candidate 1:")[0]  # before the summary of the saved fields
-    assert questions_asked.count(line) == 1
-    assert "tag" not in questions_asked.replace(line, "").lower(), result.output
+    transcript = result.output.split("Save this Request?")[0]  # every question and the preview, up to the confirmation
+    assert "Candidate 1:" in transcript and "train  notify" in transcript
+    assert transcript.count(line) == 1
+    assert "tag" not in transcript.replace(line, "").lower(), result.output
     assert stack.saved[0]["candidates"][0]["tags"] == {"team": "gpu"}
+    assert "tags={'team': 'gpu'}" in requests.summary(stack.saved[0], 0)  # the listing line still shows them
 
 
 @pytest.mark.parametrize("mode", ["notify", "hold"])
