@@ -125,7 +125,7 @@ With `--partial`, your team can start with fewer instances. In each zone in turn
 <summary>Interactive output</summary>
 
 ```text
-Worst-case daily cost (On-Demand rates):
+Cost formula (On-Demand rates, without cancellation delays):
 At most one Candidate can hold.
   g6e.xlarge in us-east-1: 8 hours × 4 instances × hourly On-Demand rate in total
 training  hold  holds 8h  open matching  1. g6e.xlarge × 4 us-east-1, any AZ, partial

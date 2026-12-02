@@ -52,7 +52,7 @@ Quota RunningOnDemandGAndVTInstances in us-east-1: 0 vCPUs, 0 free, 4 needed.
 Short by 4 vCPUs. Increase RunningOnDemandGAndVTInstances from 0 to 4 vCPUs.
 Candidate 1: 4 vCPUs
 Request totals (one Candidate): 4 vCPUs
-Worst-case daily cost (On-Demand rates):
+Cost formula (On-Demand rates, without cancellation delays):
   g4dn.xlarge in us-east-1: up to 48 successful Probes/day (1440 minutes / 30-minute cooldown) × 1 instance × 1 minute of On-Demand
 g4dn-notify  notify  1. g4dn.xlarge × 1 us-east-1, any AZ
 Added Request g4dn-notify (Requests version 1). It's searched from the next Cycle, within its schedule.

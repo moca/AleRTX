@@ -551,7 +551,7 @@ def combined(entries: list[dict[str, Any]], lookup: Callable[[str, str], dict[st
 
 
 def cost(raw: dict[str, Any], frequency: int, cooldown: int) -> None:
-    click.echo("Worst-case daily cost (On-Demand rates):")
+    click.echo("Cost formula (On-Demand rates, without cancellation delays):")
     end = raw.get("hold_end") or {}
     if raw["mode"] == "hold":
         click.echo("At most one Candidate can hold.")

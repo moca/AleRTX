@@ -718,7 +718,7 @@ def test_interactive_add_shows_quota_and_saves_on_yes(settings_lambda: SettingsL
     monkeypatch.setattr(questions, "interactive", lambda: True, raising=False)
     result = CliRunner().invoke(main, ["request", "add"], input="training\n\n\n\n\n\n\n\n\nyes\n\n")
     assert result.exit_code == 0, result.output
-    for phrase in ("Instance count", "Quota", "Request totals", "Worst-case daily cost", "Add another Request?"):
+    for phrase in ("Instance count", "Quota", "Request totals", "Cost formula", "Add another Request?"):
         assert phrase in result.output
     assert "training" in alertx("request", "ls").output
 

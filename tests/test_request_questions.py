@@ -1355,6 +1355,18 @@ def test_the_hold_end_help_says_billing_lasts_until_the_reservation_ends(monkeyp
     assert "open bills until you run alertx release and the cancel succeeds." in help
 
 
+def test_the_cost_before_the_save_is_not_called_worst_case_as_it_leaves_out_cancellation_delays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stack = StackSession(monkeypatch)
+    stack.free = 100
+    result = run(["add"], ["train", "hold", "8h", *AFTER_END])
+
+    assert "Worst-case" not in result.output
+    assert "Cost formula (On-Demand rates, without cancellation delays):\n" in result.output
+    assert "  g4dn.xlarge in us-east-1: 8 hours × 1 instance × hourly On-Demand rate in total\n" in result.output
+
+
 def test_a_guided_edit_keeps_the_hold_end_as_its_default(monkeypatch: pytest.MonkeyPatch) -> None:
     stack = StackSession(monkeypatch)
     stack.free = 100
