@@ -453,8 +453,8 @@ def test_status_shows_generations_and_holds_and_json_prints_the_structure(world:
     raw = alertx("status", "--json")
 
     assert shown.exit_code == 0, shown.output
-    assert (f"training (hold, Request id 3): finished, Hold {later} active: open-ended; AWS bills it until you run "
-            f"alertx release --reservation {later}\n") in shown.output
+    assert (f"training (hold, Request id 3): finished, Hold {later} active: open-ended; AWS bills until it ends the "
+            f"reservation. To end it: alertx release --reservation {later}\n") in shown.output
     assert "earlier training (removed, Request id 1)\n" in shown.output
     assert f"{first}  earlier training (removed, Request id 1): g4dn.xlarge × 1, us-east-1, use1-az1" in shown.output
     assert [h["reservation"] for h in json.loads(raw.output)["holds"]] == [later, first]
@@ -592,8 +592,8 @@ def test_status_says_a_finished_hold_requests_open_ended_hold_bills_until_releas
     shown = alertx("status")
 
     assert shown.exit_code == 0, shown.output
-    assert (f"  training (hold, Request id 1): finished, Hold {reservation} active: open-ended; AWS bills it "
-            "until you run alertx release training\n") in shown.output
+    assert (f"  training (hold, Request id 1): finished, Hold {reservation} active: open-ended; AWS bills until it "
+            "ends the reservation. To end it: alertx release training\n") in shown.output
 
 
 def test_status_says_a_finished_hold_requests_hold_with_an_end_bills_until_then_in_utc(
@@ -636,8 +636,8 @@ def test_status_says_a_hold_it_could_not_read_may_still_bill(world: World, setti
     shown = alertx("status")
 
     assert shown.exit_code == 0, shown.output
-    assert (f"  training (hold, Request id 1): finished, Hold {reservation} may still bill (AWS state not read): "
-            "open-ended; AWS bills it until you run alertx release training\n") in shown.output
+    assert (f"  training (hold, Request id 1): finished, Hold {reservation} may still bill (AWS state not read). "
+            "To end it: alertx release training\n") in shown.output
 
 
 def test_status_says_a_hold_whose_release_started_may_still_bill(world: World, settings_lambda: SettingsLambda) -> None:
@@ -663,8 +663,8 @@ def test_status_names_the_stack_in_the_release_command_beside_another_stack(
     shown = alertx("status", "--stack", "alertx")
 
     assert shown.exit_code == 0, shown.output
-    assert (f"  training (hold, Request id 1): finished, Hold {reservation} active: open-ended; AWS bills it "
-            "until you run alertx release --stack alertx training\n") in shown.output
+    assert (f"  training (hold, Request id 1): finished, Hold {reservation} active: open-ended; AWS bills until it "
+            "ends the reservation. To end it: alertx release --stack alertx training\n") in shown.output
 
 
 def test_status_says_a_partial_hold_may_grow(world: World, settings_lambda: SettingsLambda) -> None:
@@ -679,7 +679,7 @@ def test_status_says_a_partial_hold_may_grow(world: World, settings_lambda: Sett
 
     assert shown.exit_code == 0, shown.output
     assert (f"  training (hold, Request id 1): finished, Hold {reservation} active (2 of 4 instances, may grow): "
-            "open-ended; AWS bills it until you run alertx release training\n") in shown.output
+            "open-ended; AWS bills until it ends the reservation. To end it: alertx release training\n") in shown.output
     assert json.loads(alertx("status", "--json").output)["holds"][0]["full_count"] == 4
 
 

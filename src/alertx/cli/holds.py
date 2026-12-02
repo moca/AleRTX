@@ -193,7 +193,10 @@ def _billed(hold: DescribedHold, release: str) -> str:
     if hold["end"]:
         end = datetime.fromisoformat(hold["end"]).astimezone(UTC).isoformat()
         return f"{what}: scheduled to end {end}; AWS bills until it ends the reservation"
-    return f"{what}: open-ended; AWS bills it until you run {release}"
+    # A release only asks AWS to end it: billing ends when AWS does, not when the command runs.
+    if hold["state"] is None:
+        return f"{what}. To end it: {release}"
+    return f"{what}: open-ended; AWS bills until it ends the reservation. To end it: {release}"
 
 
 @click.command()

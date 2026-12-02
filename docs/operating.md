@@ -102,9 +102,9 @@ Free On-Demand vCPU quota:
 A hold Request is finished when it gets its Hold: AleRTX does not search for it again. Its line says whether the Hold may still bill:
 
 - `finished, Hold cr-… active: scheduled to end <end>; AWS bills until it ends the reservation`: the Hold has a Hold end, in UTC. Billing stops when AWS ends the reservation, up to about an hour after the Hold end.
-- `finished, Hold cr-… active: open-ended; AWS bills it until you run alertx release <name>`: the Hold has no end, so AWS bills it until you release it. With two or more Holds under the name, the command is `alertx release --reservation <id>`. When the account has more than one stack, it also has `--stack <stack>`.
+- `finished, Hold cr-… active: open-ended; AWS bills until it ends the reservation. To end it: alertx release <name>`: the Hold has no end, so AWS bills it until AWS ends the reservation. The release command asks AWS to end it; billing stops when AWS has ended it, not when the command runs. With two or more Holds under the name, the command is `alertx release --reservation <id>`. When the account has more than one stack, it also has `--stack <stack>`.
 - `active (<n> of <N> instances, may grow)`: a partial Hold. AleRTX may grow it to the full count, and AWS then bills each instance that it adds.
-- `may still bill (AWS state not read)`: the CLI could not read the reservation from EC2. Run `alertx status` again.
+- `may still bill (AWS state not read). To end it: alertx release <name>`: the CLI could not read the reservation from EC2. Run `alertx status` again.
 - `release started: may still bill until AWS ends it`: `alertx release` sent the cancel, and the next Cycle checks it.
 - `finished, Hold ended`: the Hold is no longer billed.
 
