@@ -5,7 +5,8 @@ the stack's account only; it never writes the config table itself. It checks a R
 the same validator first, for fast feedback; the Lambda's check, with the Cycle's time zone
 database, is the one that counts.
 Exit 2: the settings Lambda (or the CLI's own check) refused, with the reasons: an invalid
-Request, a name already used, or a document it can't read. Exit 1: anything else went wrong,
+Request, a name already used, a document it can't read, or a lookup input (a type with no
+offering, a reservation it can't copy). Exit 1: anything else went wrong,
 or whether an add was saved is unknown: the same command with its ``--op-id`` settles that.
 """
 
@@ -45,6 +46,14 @@ class Refused(click.ClickException):
 
     def format_message(self) -> str:
         return "Refused:\n" + "\n".join(f"  {e}" for e in self.errors)
+
+
+class LookupRefused(Refused):
+    """An input the lookup refused, such as a type with no offering: no Request was refused,
+    so only its reasons, still with exit 2."""
+
+    def format_message(self) -> str:
+        return "\n".join(self.errors)
 
 
 @click.group()
@@ -100,8 +109,8 @@ def invoke(
         raise Refused([f"The Requests changed since you read them (now v{answer['version']}). "
                        "Run the command again to apply your change to the current Requests."])
     if isinstance(answer.get("errors"), list):
-        if op == "lookup":  # an input AWS can't serve, such as a type with no offering: no Request was refused
-            raise click.ClickException("\n".join(str(e) for e in answer["errors"]))
+        if op == "lookup":
+            raise LookupRefused([str(e) for e in answer["errors"]])
         raise Refused([str(e) for e in answer["errors"]])
     if answer.get("unknown") is True:
         basis = f" --based-on {fields['based_on']}" if op in ("edit", "rm", "restore") else ""

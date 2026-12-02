@@ -1274,6 +1274,18 @@ def test_a_guided_add_shows_a_settings_lambda_refusal_as_its_message_only(
     assert result.output.count(questions.Question.TYPE.label) == 2  # asked again
 
 
+def test_a_lookup_refusal_exits_2_with_its_message_only(world: World, settings_lambda: SettingsLambda) -> None:
+    managed = boto3.client("ec2").create_capacity_reservation(  # AleRTX's own: not a reference
+        InstanceType="g5.xlarge", InstancePlatform="Linux/UNIX", AvailabilityZoneId="use1-az1", InstanceCount=1,
+        TagSpecifications=[{"ResourceType": "capacity-reservation", "Tags": [{"Key": "ManagedBy", "Value": "AleRTX"}]}],
+    )["CapacityReservation"]["CapacityReservationId"]
+    args = ["--name", "train", "--candidate", "g5.xlarge:1:us-east-1", "--like", managed, "--yes"]
+    result = CliRunner().invoke(main, ["request", "add", *args])
+
+    assert result.exit_code == 2, result.output
+    assert result.output == "Error: Reference must be an active or pending reservation you own, created outside AleRTX\n"
+
+
 @pytest.mark.parametrize(("failure", "error", "message"), [
     ({"errorMessage": "boom"}, "Unhandled", "failed (Unhandled): "),
     ({"api": 1, "ok": False, "error": "boom"}, None, "failed: boom"),
