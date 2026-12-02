@@ -182,11 +182,13 @@ To remove the Request or start a new search, see [Stop a Request](#stop-a-reques
 
 ## Stop a Request
 
-For a Notify Request or a Hold Request that has yet to find capacity, run `alertx request rm <name>`.
+For a Notify Request or a hold Request that has yet to find capacity, run `alertx request rm <name>`.
 
-A Hold Request finishes searching when it gets its first Hold. Ending the Hold never restarts that search. Removing the Request leaves its Hold running.
+After removing a searching hold Request, check `alertx status` after the next Cycle and release any Hold that appears.
 
-1. If the Hold is active, run `alertx release <name>`. Instances using it keep running at On-Demand rates. For a timed Hold, you can also wait for it to end by itself.
+A hold Request finishes searching when it gets its first Hold. Ending the Hold never restarts that search. Removing the Request leaves its Hold running.
+
+1. If the Hold has not ended, run `alertx release <name>`. Instances using it keep running at On-Demand rates. For a timed Hold, you can also wait for it to end by itself.
 2. Run `alertx status` until the reservation ID is no longer under Holds. This confirms that billing for the Hold has ended. If release prints `Release started`, the cancel or the Hold ended Alert may still be pending.
 3. Run `alertx request rm <name>`.
 

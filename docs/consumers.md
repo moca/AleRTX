@@ -201,7 +201,7 @@ Instances already running keep the settings they launched with, until they are r
 
 A launch that names `CapacityReservationId` uses only that reservation. An open Hold does not change that, because open matching serves launches that name no reservation. AleRTX never grows or changes your reservation. So switch the launch once to a group. Editing a Request does not move a Hold that the Request already made into the group. So switch in this order ([configuration.md](configuration.md#groups)):
 
-1. Make the group ([above](#capacity-reservation-groups)) and add it to the Request: `alertx request edit training --group gpu-training`. A hold Request ends at its first Hold, so this helps only a Request that is still searching. If a Request already has its Hold, remove the Request. Then add it again with the group: `alertx request rm training`, then `alertx request add --name training … --group gpu-training`. Its Hold stays, and AWS bills it, until its Hold end or `alertx release`.
+1. Make the group ([above](#capacity-reservation-groups)) and add it to the Request: `alertx request edit training --group gpu-training`. A hold Request ends at its first Hold, so this helps only a Request that is still searching. If the Request already has a Hold, release it and check `alertx status` until it disappears from Holds. Then remove the Request and add it again with the group. See [Stop a Request](operating.md#stop-a-request).
 2. Wait until `alertx status` shows that the Hold of the Request joined the group. Or put the reservation that the launch uses now in the group by hand:
    ```sh
    aws resource-groups group-resources --group=gpu-training --region us-east-1 \

@@ -308,9 +308,10 @@ When a Hold ends, running instances continue at On-Demand rates. Tests in a real
 
 ## Stop a Request
 
-For a Notify Request, run `alertx request rm <name>`.
+For a Notify Request or a hold Request still searching, run `alertx request rm <name>`.
+After removing a searching hold Request, check `alertx status` after the next Cycle and release any Hold that appears.
 
-For a Hold Request with a Hold, follow these steps in order. Removing the Request leaves its Hold running.
+For a hold Request with a Hold, follow these steps in order. Removing the Request leaves its Hold running.
 
 1. Run `alertx release <name>`. Instances using the Hold keep running at On-Demand rates.
 2. Run `alertx status` until the reservation is no longer under Holds. Billing for the Hold has then ended.
