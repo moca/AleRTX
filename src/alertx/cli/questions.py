@@ -178,8 +178,10 @@ class Question(Enum):
     )
     LIKE = (
         "like", "Copy a reservation you own? (blank for none)",
-        "Copy the type, platform, AZ, tenancy, placement group and user tags of a reservation you own, listed above. "
-        "Leave blank for none.",
+        {"notify": "Copy the type, platform, AZ, tenancy and placement group of a reservation you own, listed above. "
+                   "Leave blank for none.",
+         "hold": "Copy the type, platform, AZ, tenancy, placement group and user tags of a reservation you own, "
+                 "listed above. Leave blank for none."},
     )
     PLATFORM = "platform", "Platform", "The EC2 platform of the instances, for example Linux/UNIX or Windows."
     TENANCY = "tenancy", "Tenancy", "default (shared hardware) or dedicated."
@@ -289,9 +291,10 @@ def group_answers(old: list[str] | None, shown: set[Question]) -> list[str]:
 
 
 def reference_questions(
-    item: dict[str, Any], before: dict[str, Any], extra: dict[str, Any], shown: set[Question]
+    item: dict[str, Any], before: dict[str, Any], extra: dict[str, Any], shown: set[Question], mode: str
 ) -> dict[str, Any]:
-    """Review the reference snapshot, applying answers only to this attempt."""
+    """Review the reference snapshot, applying answers only to this attempt. Notify Probes carry
+    no copied tags, so a notify Request keeps the snapshot's tags unasked."""
     copied = before | item
     if extra.get("like") and "placement_group_arn" not in item:
         copied.pop("placement_group_arn", None)
@@ -301,7 +304,8 @@ def reference_questions(
             continue
         default = copied.get(key, "")
         if question is Question.COPIED_TAGS:
-            copied[key] = tag_answers(default or {}, shown, copied=True)
+            if mode == "hold":
+                copied[key] = tag_answers(default or {}, shown, copied=True)
         else:
             value = question.prompt(shown, default=default)
             if value and not (question is Question.GROUP and value == "-"):
@@ -413,6 +417,7 @@ def collect(
         if not ids:
             return ""
         click.echo(f"{region}: {', '.join(ids)}")
+        Question.LIKE.explain(shown, mode)
         return str(Question.LIKE.prompt(shown, default="", show_default=False, type=click.Choice(["", *ids])))
 
     options = values.get("candidates") or ()
@@ -447,7 +452,7 @@ def collect(
                         extra["like"] = selected
                 copy_reference(raw, item, extra, read, confirm_matching=confirm_matching)
                 if item.get("like") or before.get("like"):
-                    item = reference_questions(item, before, extra, shown)
+                    item = reference_questions(item, before, extra, shown, mode)
                 reading = lookup(item["instance_type"], item["region"])
                 assess(session, item, reading, offer=increases)
                 if index == 0:

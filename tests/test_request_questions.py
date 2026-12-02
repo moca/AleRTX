@@ -860,10 +860,11 @@ def test_guided_add_offers_region_references_before_type(monkeypatch: pytest.Mon
     monkeypatch.setattr(requests, "invoke", read)
     result = run(
         ["add", "--name", "train", "--mode", "notify", "--schedule", "continuous", "--no-partial"],
-        [ref, *([""] * 10), "yes", ""],
+        [ref, *([""] * 9), "yes", ""],  # Notify asks nothing about the copied tags
     )
     assert ref in result.output
     assert stack.saved[0]["candidates"][0]["platform"] == "Windows"
+    assert stack.saved[0]["candidates"][0]["tags"] == {"team": "gpu"}
 
 
 def test_edit_reference_replaces_group_without_changing_before(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1142,30 +1143,52 @@ def test_a_guided_edit_of_a_tagged_hold_asks_to_keep_the_tags_not_to_add_them(mo
     assert stack.saved[0]["tags"] == {"team": "ml"}
 
 
-@pytest.mark.parametrize("answers,expected", [([""], {}), (["y", "team=gpu", ""], {"team": "gpu"})])
-def test_a_reference_with_no_tags_asks_whether_to_add_copied_tags(
-    monkeypatch: pytest.MonkeyPatch, answers: list[str], expected: dict[str, str]
-) -> None:
+def reference_session(monkeypatch: pytest.MonkeyPatch, tags: dict[str, str]) -> StackSession:
+    """A stack whose region offers one reservation to copy, cr-0123456789abcdef0, with ``tags``."""
     stack = StackSession(monkeypatch)
     stack.free = 100
-    ref = "cr-0123456789abcdef0"
 
     def read(session: Any, found: Any, alias: str, op: str, *args: Any, **fields: Any) -> dict[str, Any]:
         if fields.get("references"):
-            return {"references": [ref]}
+            return {"references": [REFERENCE]}
         if fields.get("like"):
             return {"matching": "targeted", "reference": dict(
-                like=ref, instance_type="g5.xlarge", availability_zone_ids=["use1-az1"], tags={})}
+                like=REFERENCE, instance_type="g5.xlarge", availability_zone_ids=["use1-az1"], tags=tags)}
         return stack.invoke(session, found, alias, op, *args, **fields)
 
     monkeypatch.setattr(requests, "invoke", read)
-    # The reference; count, region, type, platform, tenancy, placement group; then the AZ questions and another.
-    result = run(["add", "--name", "train", "--mode", "notify", "--schedule", "continuous", "--no-partial"],
-                 [ref, *([""] * 6), *answers, "", "", "", "yes", ""])
+    return stack
+
+
+REFERENCE = "cr-0123456789abcdef0"
+
+
+@pytest.mark.parametrize("answers,expected", [([""], {}), (["y", "team=gpu", ""], {"team": "gpu"})])
+def test_a_hold_reference_with_no_tags_asks_whether_to_add_copied_tags(
+    monkeypatch: pytest.MonkeyPatch, answers: list[str], expected: dict[str, str]
+) -> None:
+    stack = reference_session(monkeypatch, {})
+    flags = ["--name", "train", "--mode", "hold", "--ends", "8h", "--matching", "targeted", "--tag", "pool=gpu",
+             "--schedule", "continuous", "--no-partial"]
+    # No group; the reference; count, region, type, platform, tenancy, placement group; then the AZ and another.
+    result = run(["add", *flags], ["", REFERENCE, *([""] * 6), *answers, "", "", "", "yes", ""])
 
     assert result.output.count("Add tags to this Candidate's Holds? [y/N]") == 1
     assert (questions.Question.COPIED_TAGS.label in result.output) == bool(expected)
     assert stack.saved[0]["candidates"][0]["tags"] == expected
+
+
+def test_a_notify_reference_keeps_its_copied_tags_and_asks_nothing_about_tags(monkeypatch: pytest.MonkeyPatch) -> None:
+    stack = reference_session(monkeypatch, {"team": "gpu"})
+    flags = ["--name", "train", "--mode", "notify", "--schedule", "continuous", "--no-partial"]
+    # The reference; count, region, type, platform, tenancy, placement group; then the AZ and another.
+    result = run(["add", *flags], [REFERENCE, *([""] * 6), "", "", "", "yes", ""])
+
+    line = "Notify mode has no per-Request tags: its Probes carry only the stack's extra tags and AleRTX's own."
+    questions_asked = result.output.split("Candidate 1:")[0]  # before the summary of the saved fields
+    assert questions_asked.count(line) == 1
+    assert "tag" not in questions_asked.replace(line, "").lower(), result.output
+    assert stack.saved[0]["candidates"][0]["tags"] == {"team": "gpu"}
 
 
 def explanation(question: questions.Question, mode: str = "hold") -> str:
