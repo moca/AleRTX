@@ -140,9 +140,9 @@ Hold capacity on a weekday morning, so that your stopped instance can start.
 
 You stop your g6e.xlarge every evening. Some mornings, AWS cannot start it (`InsufficientInstanceCapacity`). Its disk is in one zone, and only capacity in that zone helps.
 
-**One Hold per Request.** A hold Request stops searching after its first Hold. So AleRTX never makes a second Hold by itself. With `MON-FRI`, the Request searches each weekday morning until it makes its first Hold. After that Hold, for another day, run `alertx request rm dev` after 10:00, and add the Request again.
+**One Hold per Request.** A hold Request stops searching after its first Hold. So AleRTX never makes a second Hold by itself. With `MON-FRI`, the Request searches each weekday morning until it makes its first Hold. For another day, wait until `alertx status` no longer lists the Hold. Then run `alertx request rm dev` and add the Request again.
 
-**The second-Hold warning is expected here.** Adding or restoring `dev` less than 123 seconds after removal asks for confirmation because a Cycle that already read `dev` may still make a Hold. If the removed `dev` still has a Hold, adding it again prints: `Request 'dev' removed earlier still holds cr-… until …; this new Request searches separately and may make a second Hold.` With `--yes`, it then saves the Request. The next weekday search window opens at 08:00. Today's timed Hold expires before that window. Do not add `dev` again before 10:00: the new Request can then make a second Hold on the same day.
+**The second-Hold warning is expected here.** Adding or restoring `dev` less than 123 seconds after removal asks for confirmation because a Cycle that already read `dev` may still make a Hold. If the removed `dev` still has a Hold, adding it again prints: `Request 'dev' removed earlier still holds cr-… until …; this new Request searches separately and may make a second Hold.` With `--yes`, it then saves the Request. The next weekday search window opens at 08:00. Wait for the old Hold to end before adding `dev` again.
 
 **One-time setup.** A [Capacity Reservation group](#what-a-capacity-reservation-group-is) is a named list of reservations. Create one with the AWS CLI. Do not use the console: it creates the wrong group type.
 
@@ -306,9 +306,21 @@ These are only the fields to add: [full manifests](docs/consumers.md#karpenter).
 
 When a Hold ends, running instances continue at On-Demand rates. Tests in a real AWS account checked that a Hold gets its tags and joins its group. They did not run Karpenter, EKS Auto Mode or an Auto Scaling group against a Hold ([all workloads](docs/consumers.md)).
 
-## Everyday commands
+## Stop a Request
 
-**Release a Hold.** `alertx release <name>` requests a cancel of the Hold. Instances that use the Hold keep running, at On-Demand rates. `Released` confirms that billing ended. If you see `Release started`, run `alertx status` until the reservation is no longer under Holds. Then billing has ended.
+For a Notify Request, run `alertx request rm <name>`.
+
+For a Hold Request with a Hold, follow these steps in order. Removing the Request leaves its Hold running.
+
+1. Run `alertx release <name>`. Instances using the Hold keep running at On-Demand rates.
+2. Run `alertx status` until the reservation is no longer under Holds. Billing for the Hold has then ended.
+3. Run `alertx request rm <name>`.
+
+Do not add a Request with the same name while an old Hold is active. AWS can bill you for two Holds.
+
+For timed Holds and other cases, see [Stop a Request](docs/operating.md#stop-a-request).
+
+## Everyday commands
 
 **Remove the stack.** `alertx teardown` asks whether to cancel or keep each undecided reservation with the stack's tag. It cannot keep a reservation that is already being released. AWS bills each reservation that you keep. The summary at the end names each found reservation that can still bill, with the command that cancels it. After the teardown, remove the CLI with `uv tool uninstall alertx`.
 
