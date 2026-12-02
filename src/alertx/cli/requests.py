@@ -618,7 +618,7 @@ def edit(stack: str | None, name: str, mode: str | None, ends: str | None, match
 @click.option("--based-on", type=click.IntRange(min=1), help="Version shown by an uncertain removal.")
 def rm(stack: str | None, name: str, yes: bool, op_id: uuid.UUID | None, based_on: int | None) -> None:
     """Remove a Request. Its Hold keeps running."""
-    from .holds import asked, capacity
+    from .holds import asked, capacity, owned_by
 
     session, found, alias, version, before = read_named(stack, name, based_on)
 
@@ -634,8 +634,12 @@ def rm(stack: str | None, name: str, yes: bool, op_id: uuid.UUID | None, based_o
     prompt = f"Remove {summary(before, 0)}?"
     if holds:
         for hold in holds:
-            click.echo(f"{hold['reservation']}: {capacity(hold)}, Hold end: {hold['end'] or 'open-ended'}")
-        click.echo(f"AWS bills it until it ends. Removing the Request does not end it. To end it: alertx release {name}")
+            label = hold["reservation"] if len(holds) == 1 else f"alertx release --reservation {hold['reservation']}"
+            click.echo(f"{owned_by(hold)}: {capacity(hold)}, Hold end: {hold['end'] or 'open-ended'}  {label}")
+        if len(holds) == 1:
+            click.echo(f"AWS bills it until it ends. Removing the Request does not end it. To end it: alertx release {name}")
+        else:
+            click.echo("AWS bills each Hold until it ends. Removing the Request does not end these Holds.")
     for work in pending:
         detail = work.get("reservation") or "a Probe to settle"
         click.echo(f"AWS may already bill a reservation for {name} ({work['candidate']}: {detail}). "
@@ -649,9 +653,10 @@ def rm(stack: str | None, name: str, yes: bool, op_id: uuid.UUID | None, based_o
     click.echo(f"Removed {name} (v{answer['version']}).")
     if answer.get("pending"):
         click.echo("Pending work still completes.")
+    previewed = {hold["reservation"] for hold in holds}
     for hold in answer.get("holds", []):
-        click.echo(f"{hold['reservation']}: The Hold keeps running until {hold['end']}. "
-                   f"To end it now: `alertx release {name}`")
+        if hold["reservation"] not in previewed:
+            click.echo(f"A Hold keeps running. To end it: alertx release --reservation {hold['reservation']}")
     change_email(answer, sent, version)
 
 

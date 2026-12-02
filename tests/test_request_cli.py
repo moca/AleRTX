@@ -619,6 +619,7 @@ def test_rm_keeps_live_hold_and_add_warns_before_a_second_hold(world: World, set
     removed = alertx("request", "rm", "train", "--yes")
     removal_warning, removed_line, _ = removed.output.partition("Removed train")
     assert removed.exit_code == 0 and removed_line, removed.output
+    assert removed.output.count(reservation_id) == 1
     assert reservation_id in removal_warning and "alertx release train" in removal_warning
     assert "AWS bills it until it ends. Removing the Request does not end it" in removal_warning
     assert "[y/N]" not in removal_warning
@@ -633,7 +634,11 @@ def test_rm_keeps_live_hold_and_add_warns_before_a_second_hold(world: World, set
     world.run_cycle()
     assert len(world.ec2_calls_of("CreateCapacityReservation")) == 2
 
-    assert alertx("request", "rm", "train", "--yes").exit_code == 0
+    multiple = alertx("request", "rm", "train", "--yes")
+    assert multiple.exit_code == 0 and "earlier train (removed, Request id 1)" in multiple.output
+    for held in world.reservations():
+        assert f"alertx release --reservation {held['CapacityReservationId']}" in multiple.output
+        assert multiple.output.count(held["CapacityReservationId"]) == 1
     warning = alertx(*args)
     assert warning.exit_code != 0
     for held in world.reservations():
