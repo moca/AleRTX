@@ -135,7 +135,7 @@ def _deploy(
         if not stack.bucket_created:  # AleRTX's own bucket is versioned by secure()
             bucket.require_versioning(s3, storage, account)
     key = f"{name}/terraform.tfvars.json"
-    settings = collect(flags, bucket.read_settings(s3, storage, key) if exists else {}, yes)
+    settings = collect(flags, bucket.read(s3, storage, key) if exists else {}, yes)
     settings.update(name=name, home_region=region)
     click.echo(json.dumps(settings, indent=2))
     if not exists:

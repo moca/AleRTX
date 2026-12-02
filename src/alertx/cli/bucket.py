@@ -174,19 +174,6 @@ def read(s3: Any, bucket: str, key: str) -> dict[str, Any]:
         return {}
 
 
-def read_settings(s3: Any, bucket: str, key: str) -> dict[str, Any]:
-    """The saved settings at ``key``, {} if there are none: strictly a JSON object, since
-    ``dict()`` would turn a list of pairs into settings nobody wrote."""
-    try:
-        body = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
-    except s3.exceptions.NoSuchKey:
-        return {}
-    saved = json.loads(body)
-    if not isinstance(saved, dict):
-        raise click.ClickException(f"The saved settings s3://{bucket}/{key} are not a JSON object: inspect them.")
-    return saved
-
-
 def write(s3: Any, bucket: str, key: str, value: dict[str, Any]) -> None:
     s3.put_object(
         Bucket=bucket,

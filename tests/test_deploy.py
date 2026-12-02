@@ -1352,18 +1352,18 @@ def test_a_record_with_the_earlier_alert_email_fields_still_deploys_and_keeps_th
     assert (kept["alert_email"], kept["alert_email_deploy"]) == ("old@example.org", "x")  # as an older CLI keeps them
 
 
-@pytest.mark.parametrize("body", [b'[["alert_email", "old@example.org"]]', b"null", b"[]"], ids=["pairs", "null", "list"])
-def test_deploy_refuses_saved_settings_that_are_not_a_json_object(
+@pytest.mark.parametrize("body", [b"[]", b'[["alert_email", "old@example.org"]]'], ids=["list", "pairs"])
+def test_deploy_repairs_saved_settings_that_are_not_a_json_object(
     log: Path, monkeypatch: pytest.MonkeyPatch, body: bytes
 ) -> None:
     args = ["deploy", "--yes", "--alert-email", "ops@example.org"]
     assert CliRunner().invoke(main, args).exit_code == 0
-    bucket = local_record("alertx")["bucket"]
-    boto3.client("s3").put_object(Bucket=bucket, Key="alertx/terraform.tfvars.json", Body=body)
+    obj = dict(Bucket=local_record("alertx")["bucket"], Key="alertx/terraform.tfvars.json")
+    boto3.client("s3").put_object(**obj, Body=body)
 
-    again = CliRunner().invoke(main, args)
+    again = CliRunner().invoke(main, ["deploy", "--alert-email", "x@example.org", "--yes"])
 
-    assert again.exit_code == 1, again.output
-    assert (f"Error: The saved settings s3://{bucket}/alertx/terraform.tfvars.json are not a JSON object: "
-            "inspect them.\n") in again.output
-    assert log.read_text().count("apply ") == 1
+    assert again.exit_code == 0, again.output
+    saved = json.load(boto3.client("s3").get_object(**obj)["Body"])
+    assert isinstance(saved, dict) and saved["alert_email"] == "x@example.org"
+    assert log.read_text().count("apply ") == 2
