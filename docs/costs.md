@@ -43,7 +43,7 @@ A Savings Plan or a regional Reserved Instance lowers the price of a reservation
 
 ## Prices
 
-Prices checked on 2026-11-30, from the AWS Price List API, for Linux On-Demand. Prices change: check the [AWS On-Demand pricing page](https://aws.amazon.com/ec2/pricing/on-demand/).
+Prices checked on 2026-12-02, from the AWS Price List API, for Linux On-Demand. Prices change: check the [AWS On-Demand pricing page](https://aws.amazon.com/ec2/pricing/on-demand/).
 
 | Instance type | Region | Price per hour |
 |---|---|---|

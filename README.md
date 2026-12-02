@@ -80,7 +80,7 @@ uv tool install 'git+https://github.com/moca/AleRTX@v2.1.1'
 
 ## Use cases
 
-AleRTX does not pick the instance type. Use the type that your workload needs. g6e.xlarge costs $1.861 an hour in us-east-1 and $2.327 in eu-central-1 (On-Demand, 2026-11-30, [AWS](https://aws.amazon.com/ec2/pricing/on-demand/)).
+AleRTX does not pick the instance type. Use the type that your workload needs. g6e.xlarge costs $1.861 an hour in us-east-1 and $2.327 in eu-central-1 (On-Demand, 2026-12-02, [AWS](https://aws.amazon.com/ec2/pricing/on-demand/)).
 
 **A second Hold.** A removed Request can keep its Hold. A new hold Request with the same name can then create a second, billed Hold.
 
