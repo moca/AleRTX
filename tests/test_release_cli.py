@@ -17,6 +17,7 @@ from test_release import RELEASE_CYCLE, TRAINING
 from test_request_cli import SettingsLambda, alertx, settings_lambda  # noqa: F401  (the fixture)
 
 from alertx import settings
+from alertx.aws_faults import FaultLayer
 from alertx.cli import main
 from alertx.engine import RELEASE_CLEANUP_SECONDS
 from alertx.store import DynamoStateStore
@@ -624,3 +625,61 @@ def test_status_says_a_finished_hold_requests_hold_ended_once_released(
     assert shown.exit_code == 0, shown.output
     assert "  training (hold, Request id 1): finished, Hold ended\n" in shown.output
     assert raw["requests"][0]["activity"] == "finished" and raw["requests"][0]["finished"] is True
+
+
+UNCONFIRMED = ("Alert email: not confirmed. Alerts are not delivered until you click Confirm subscription "
+               "in the email from AWS Notifications. To send it again: alertx deploy\n")
+
+
+def test_status_warns_near_the_top_that_the_alert_email_is_not_confirmed(
+    world: World, settings_lambda: SettingsLambda
+) -> None:
+    boto3.client("sns").subscribe(TopicArn=world.topic_arn, Protocol="email", Endpoint="ops@example.org")
+
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert shown.output.splitlines(keepends=True)[1] == UNCONFIRMED, shown.output
+
+
+@pytest.fixture
+def cli_faults(settings_lambda: SettingsLambda, monkeypatch: pytest.MonkeyPatch) -> FaultLayer:
+    """The fault layer on the CLI's own sessions, outside any Cycle (``cycles=[None]``)."""
+    layer, made = FaultLayer(), boto3.Session
+
+    def session(*args: Any, **kwargs: Any) -> Any:
+        new = made(*args, **kwargs)
+        layer.install(new)
+        return new
+
+    monkeypatch.setattr(boto3, "Session", session)
+    return layer
+
+
+def test_status_says_nothing_of_a_confirmed_alert_email(world: World, cli_faults: FaultLayer) -> None:
+    boto3.client("sns").subscribe(TopicArn=world.topic_arn, Protocol="email", Endpoint="ops@example.org")
+
+    def confirmed(page: dict[str, Any]) -> None:  # the emulator cannot click the link: its token is in the mail
+        for s in page["Subscriptions"]:
+            s["SubscriptionArn"] = f"{world.topic_arn}:0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b"
+
+    cli_faults.edit_response("ListSubscriptionsByTopic", confirmed, cycles=[None])
+
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert "Alert email" not in shown.output
+
+
+def test_status_says_unknown_and_goes_on_when_the_subscriptions_cannot_be_read(
+    world: World, cli_faults: FaultLayer
+) -> None:
+    cli_faults.error("ListSubscriptionsByTopic", "AuthorizationError", cycles=[None])
+
+    shown = alertx("status")
+    raw = alertx("status", "--json")
+
+    assert shown.exit_code == 0, shown.output
+    assert shown.output.splitlines()[1] == "Alert email: unknown (AuthorizationError: Scripted by the fault layer.)"
+    assert "No Holds.\n" in shown.output
+    assert json.loads(raw.output)["alert_email"]["state"] == "unknown"

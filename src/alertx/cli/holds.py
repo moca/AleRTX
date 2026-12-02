@@ -17,7 +17,7 @@ import click
 
 from alertx.holds import DescribedHold
 
-from . import stacks
+from . import alert_email, stacks
 from .requests import Refused, deployed, invoke, stack_option
 
 CONFIRM = "Are you really sure you want to release? Only 'yes' will be accepted"
@@ -190,7 +190,9 @@ def status(stack: str | None, as_json: bool) -> None:
     found, alias = deployed(session, stack)
     answer = asked(session, found, alias, "status")
     answer = {k: v for k, v in answer.items() if k not in ("api", "ok")}
+    email = alert_email.read(session, found)
     if as_json:
+        answer["alert_email"] = email.to_json()
         click.echo(json.dumps(answer, indent=2))
         return
     about = answer["stack"]
@@ -198,7 +200,8 @@ def status(stack: str | None, as_json: bool) -> None:
     last = (f", last Probe {about['last_probe']}" if about["last_probe"]
             else ", last Probe time unknown" if probed else ", no Probe yet")
     lines = [f"Stack {about['name']}: account {about['account']}, {about['region']}, "
-             f"Probe every {about['probe_frequency_minutes']} min{last}", *unread_document(answer), ""]
+             f"Probe every {about['probe_frequency_minutes']} min{last}",
+             *filter(None, [email.line()]), *unread_document(answer), ""]
     if answer["requests"]:
         lines.append("Requests:")
         for row in answer["requests"]:
