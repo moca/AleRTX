@@ -146,8 +146,10 @@ def pending_work(generation: Generation, *, hold_probes_only: bool = False) -> l
         where = {"request": generation.name, "request_id": generation.request_id, "owner": generation.owner,
                  "current": generation.current, "candidate": display_key(key)}
         if (intent := state.probe_intent) is not None and (not hold_probes_only or intent.request.mode is Mode.HOLD):
+            # The mode saved with the intent: the Request may since be removed or edited.
             found.append(where | {"kind": "probe_intent", "region": intent.request.region,
-                                  "instance_type": intent.request.instance_type})
+                                  "instance_type": intent.request.instance_type,
+                                  "mode": intent.request.mode.value})
         if (release := state.pending_release) is not None and (not hold_probes_only or release.request.mode is Mode.HOLD):
             found.append(where | {"kind": "pending_release", "reservation": release.reservation_id,
                                   "region": release.request.region})

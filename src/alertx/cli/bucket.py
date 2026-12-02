@@ -8,7 +8,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 import click
+from botocore import exceptions as botocore_errors
 from botocore.exceptions import BotoCoreError, ClientError
+
+
+UNCERTAIN = (botocore_errors.ConnectionError, botocore_errors.HTTPClientError)
+"""A call whose outcome is unknown: it timed out, or its connection failed, so AWS may still
+have done it (a read or connect timeout, a connection error); unlike a ClientError, an answer."""
 
 
 def location(s3: Any, bucket: str, account: str) -> str | None:
@@ -244,10 +250,36 @@ def deploy_lock(s3: Any, bucket: str, name: str, arn: str, started: datetime | N
             f"Deploy in progress. Inspect s3://{bucket}/{key}. "
             "If the recorded deploy stopped, remove the lock and retry."
         ) from exc
+    failed: BaseException | None = None
     try:
         yield
-    finally:
+    except BaseException as exc:
+        failed = exc
+    try:
         s3.delete_object(Bucket=bucket, Key=key)
+        cleanup = None
+    except UNCERTAIN as exc:
+        cleanup = LockNotReleased(f"The deploy lock s3://{bucket}/{key} may not be released ({exc}). Check "
+                                  "whether it still exists before you remove it.", uncertain=True)
+        cleanup.__cause__ = exc
+    except (ClientError, BotoCoreError) as exc:
+        cleanup = LockNotReleased(f"The deploy lock s3://{bucket}/{key} was not released ({exc}).")
+        cleanup.__cause__ = exc
+    if failed is not None:  # the block's own failure is the one to report; the lock's, on one line
+        if cleanup is not None:
+            click.echo(cleanup.message, err=True)
+        raise failed
+    if cleanup is not None:
+        raise cleanup
+
+
+class LockNotReleased(click.ClickException):
+    """The deploy lock's release failed after the block it guarded succeeded."""
+
+    def __init__(self, message: str, uncertain: bool = False) -> None:
+        super().__init__(message)
+        self.uncertain = uncertain
+        """Whether the delete may have taken effect: its reply was lost."""
 
 
 def exists(s3: Any, bucket: str, key: str) -> bool:

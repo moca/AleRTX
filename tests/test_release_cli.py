@@ -17,7 +17,8 @@ from test_release import RELEASE_CYCLE, TRAINING
 from test_request_cli import SettingsLambda, alertx, settings_lambda  # noqa: F401  (the fixture)
 
 from alertx import settings
-from alertx.cli import main
+from alertx.aws_faults import FaultLayer
+from alertx.cli import main, stacks
 from alertx.engine import RELEASE_CLEANUP_SECONDS
 from alertx.store import DynamoStateStore
 from alertx.timing import CALL_SECONDS, RETURN_SECONDS
@@ -459,7 +460,8 @@ def test_status_shows_generations_and_holds_and_json_prints_the_structure(world:
     raw = alertx("status", "--json")
 
     assert shown.exit_code == 0, shown.output
-    assert f"training (hold, Request id 3): holding {later} open-ended\n" in shown.output
+    assert (f"training (hold, Request id 3): finished, Hold {later} active: open-ended; AWS bills until it ends the "
+            f"reservation. To end it: alertx release --reservation {later}\n") in shown.output
     assert "earlier training (removed, Request id 1)\n" in shown.output
     assert f"{first}  earlier training (removed, Request id 1): g4dn.xlarge × 1, us-east-1, use1-az1" in shown.output
     assert [h["reservation"] for h in json.loads(raw.output)["holds"]] == [later, first]
@@ -587,3 +589,472 @@ def test_status_gives_a_pending_join_its_command_and_a_released_holds_none(world
     assert "being released" in releasing, releasing
     assert "group pool: not joined, and never will be: the Hold is ending" in releasing
     assert "to join it now" not in releasing and reservation in releasing
+
+
+def test_status_says_a_finished_hold_requests_open_ended_hold_bills_until_released(
+    world: World, settings_lambda: SettingsLambda
+) -> None:
+    reservation = holding(world)
+
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert (f"  training (hold, Request id 1): finished, Hold {reservation} active: open-ended; AWS bills until it "
+            "ends the reservation. To end it: alertx release training\n") in shown.output
+
+
+def test_status_says_a_finished_hold_requests_hold_with_an_end_bills_until_then_in_utc(
+    world: World, settings_lambda: SettingsLambda
+) -> None:
+    added = alertx("request", "add", "--name", "training", "--mode", "hold", "--ends", "8h",
+                   "--candidate", "g4dn.xlarge:1:us-east-1")
+    assert added.exit_code == 0, added.output
+    world.run_cycle()
+    [reservation] = states(world)
+    end = json.loads(alertx("status", "--json").output)["holds"][0]["end"]
+
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert end.endswith("+00:00"), end
+    assert (f"  training (hold, Request id 1): finished, Hold {reservation} active: scheduled to end {end}; "
+            "AWS bills until it ends the reservation\n") in shown.output
+
+
+def test_status_says_a_finished_hold_requests_hold_ended_once_released(
+    world: World, settings_lambda: SettingsLambda
+) -> None:
+    holding(world)
+    assert release("training", "--yes").exit_code == 0
+
+    shown = alertx("status")
+    raw = json.loads(alertx("status", "--json").output)
+
+    assert shown.exit_code == 0, shown.output
+    assert "  training (hold, Request id 1): finished, Hold ended\n" in shown.output
+    assert raw["requests"][0]["activity"] == "finished" and raw["requests"][0]["finished"] is True
+
+
+def test_status_says_a_hold_it_could_not_read_may_still_bill(world: World, settings_lambda: SettingsLambda) -> None:
+    reservation = holding(world)
+    settings_lambda.answer = in_release_cycle(world)
+    world.faults.error("DescribeCapacityReservations", "RequestLimitExceeded", cycles=[RELEASE_CYCLE])
+
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert (f"  training (hold, Request id 1): finished, Hold {reservation} may still bill (AWS state not read). "
+            "To end it: alertx release training\n") in shown.output
+
+
+def test_status_says_a_hold_whose_release_started_may_still_bill(world: World, settings_lambda: SettingsLambda) -> None:
+    reservation = holding(world)
+    world.faults.no_op("CancelCapacityReservation", cycles=[RELEASE_CYCLE])
+    settings_lambda.answer = in_release_cycle(world)
+    assert release("training", "--yes").output.endswith("Release started; the next Cycle verifies it and emails you.\n")
+
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert (f"  training (hold, Request id 1): finished, Hold {reservation} release started: "
+            "may still bill until AWS ends it\n") in shown.output
+
+
+def test_status_names_the_stack_in_the_release_command_beside_another_stack(
+    world: World, settings_lambda: SettingsLambda
+) -> None:
+    reservation = holding(world)
+    [key] = stacks.records()
+    stacks.save(dict(stacks.records()[key]) | {"name": "other"})  # beside it
+
+    shown = alertx("status", "--stack", "alertx")
+
+    assert shown.exit_code == 0, shown.output
+    assert (f"  training (hold, Request id 1): finished, Hold {reservation} active: open-ended; AWS bills until it "
+            "ends the reservation. To end it: alertx release --stack alertx training\n") in shown.output
+
+
+def test_status_says_a_partial_hold_may_grow(world: World, settings_lambda: SettingsLambda) -> None:
+    world.faults.no_capacity("g4dn.xlarge", "use1-az1", count=4, cycles=[world.cycle])
+    added = alertx("request", "add", "--name", "training", "--mode", "hold",
+                   "--candidate", "g4dn.xlarge:4:us-east-1:use1-az1:partial")
+    assert added.exit_code == 0, added.output
+    world.run_cycle()
+    [reservation] = states(world)
+
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert (f"  training (hold, Request id 1): finished, Hold {reservation} active (2 of 4 instances, may grow): "
+            "open-ended; AWS bills until it ends the reservation. To end it: alertx release training\n") in shown.output
+    assert json.loads(alertx("status", "--json").output)["holds"][0]["full_count"] == 4
+
+
+@pytest.mark.parametrize(("edit", "said", "full"), [
+    (("--candidate", "g4dn.xlarge:2:us-east-1:use1-az1:partial"), "", None),
+    (("--candidate", "g4dn.xlarge:3:us-east-1:use1-az1:partial"), " (2 of 3 instances, may grow)", 3),
+    (("--candidate", "g4dn.xlarge:4:us-east-1:use1-az1:full"), "", None),
+    (("--candidate", "g4dn.xlarge:4:us-east-1:use1-az2:partial"), "", None),
+], ids=["target-2", "target-3", "not-partial", "other-az"])
+def test_status_says_a_partial_hold_may_grow_only_as_the_cycle_would_grow_it_now(
+    world: World, settings_lambda: SettingsLambda, edit: tuple[str, ...], said: str, full: int | None
+) -> None:
+    world.faults.no_capacity("g4dn.xlarge", "use1-az1", count=4, cycles=[world.cycle])
+    added = alertx("request", "add", "--name", "training", "--mode", "hold",
+                   "--candidate", "g4dn.xlarge:4:us-east-1:use1-az1:partial")
+    assert added.exit_code == 0, added.output
+    world.run_cycle()
+    [reservation] = states(world)
+    edited = alertx("request", "edit", "training", *edit, "--yes")
+    assert edited.exit_code == 0, edited.output
+
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert f"Hold {reservation} active{said}: open-ended;" in shown.output, shown.output
+    assert json.loads(alertx("status", "--json").output)["holds"][0]["full_count"] == full
+
+
+def test_status_warns_that_an_unsettled_hold_probe_may_already_bill(world: World, settings_lambda: SettingsLambda) -> None:
+    world.faults.reply_lost("CreateCapacityReservation", cycles=[world.cycle])
+    added = alertx("request", "add", "--name", "training", "--mode", "hold", "--candidate", "g4dn.xlarge:1:us-east-1")
+    assert added.exit_code == 0, added.output
+    world.run_cycle()
+    assert [r["State"] for r in world.reservations()] == ["active"]  # EC2 bills it; the state has no Hold yet
+
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert ("No Holds.\nA hold Probe is not settled yet: AWS may already bill a reservation for training. "
+            "Run alertx status again after the next Cycle.\n") in shown.output
+
+
+def test_status_warns_of_an_unsettled_hold_probe_whose_request_was_removed(
+    world: World, settings_lambda: SettingsLambda
+) -> None:
+    world.faults.reply_lost("CreateCapacityReservation", cycles=[world.cycle])
+    added = alertx("request", "add", "--name", "training", "--mode", "hold", "--candidate", "g4dn.xlarge:1:us-east-1")
+    assert added.exit_code == 0, added.output
+    world.run_cycle()
+    assert alertx("request", "rm", "training", "--yes").exit_code == 0  # before the next Cycle
+    assert [r["State"] for r in world.reservations()] == ["active"]
+
+    shown = alertx("status")
+    raw = json.loads(alertx("status", "--json").output)
+
+    assert shown.exit_code == 0, shown.output
+    assert ("No Holds.\nA hold Probe is not settled yet: AWS may already bill a reservation for training. "
+            "Run alertx status again after the next Cycle.\n") in shown.output
+    assert [w["mode"] for w in raw["pending"] if w["kind"] == "probe_intent"] == ["hold"]
+
+
+def test_status_warns_of_an_unsettled_probe_from_a_lambda_that_does_not_say_its_mode(
+    world: World, settings_lambda: SettingsLambda
+) -> None:
+    world.faults.reply_lost("CreateCapacityReservation", cycles=[world.cycle])
+    added = alertx("request", "add", "--name", "training", "--mode", "hold", "--candidate", "g4dn.xlarge:1:us-east-1")
+    assert added.exit_code == 0, added.output
+    world.run_cycle()
+    assert alertx("request", "rm", "training", "--yes").exit_code == 0
+
+    def without_mode(event: dict[str, Any], context: Any) -> dict[str, Any]:
+        answer = settings.handler(event, context, now=world.now)
+        for work in answer.get("pending", []):
+            work.pop("mode", None)
+        return answer
+
+    settings_lambda.answer = without_mode
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert "A hold Probe is not settled yet: AWS may already bill a reservation for training." in shown.output
+
+
+UNCONFIRMED = ("Alert email: not confirmed. AWS does not deliver Alerts to this address until you click Confirm subscription "
+               "in the email from AWS Notifications. To send it again: alertx deploy\n")
+
+
+def test_status_warns_near_the_top_that_the_alert_email_is_not_confirmed(
+    world: World, cli_faults: FaultLayer
+) -> None:
+    boto3.client("sns").subscribe(TopicArn=world.topic_arn, Protocol="email", Endpoint="ops@example.org")
+
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert shown.output.splitlines(keepends=True)[1] == UNCONFIRMED, shown.output
+
+
+@pytest.fixture
+def cli_faults(settings_lambda: SettingsLambda, monkeypatch: pytest.MonkeyPatch) -> FaultLayer:
+    """The fault layer on the CLI's own sessions: its rules apply with ``cycles=[0]``; and the
+    saved settings as deploy writes them, which name the alert email ops@example.org."""
+    [record] = stacks.records().values()
+    boto3.client("s3").put_object(Bucket=record["bucket"], Key="alertx/terraform.tfvars.json",
+                                  Body=json.dumps({"name": "alertx", "alert_email": "ops@example.org"}).encode())
+    layer, made = FaultLayer(), boto3.Session
+    layer.cycle = 0
+
+    def session(*args: Any, **kwargs: Any) -> Any:
+        new = made(*args, **kwargs)
+        layer.install(new)
+        return new
+
+    monkeypatch.setattr(boto3, "Session", session)
+    return layer
+
+
+def confirming(topic: str, endpoint: str) -> Any:
+    """A listing edit that shows ``endpoint`` confirmed: the emulator cannot click the link, its
+    token is in the mail."""
+
+    def confirmed(page: dict[str, Any]) -> None:
+        for s in page["Subscriptions"]:
+            if s["Endpoint"] == endpoint:
+                s["SubscriptionArn"] = f"{topic}:0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b"
+
+    return confirmed
+
+
+def test_status_says_nothing_of_a_confirmed_alert_email(world: World, cli_faults: FaultLayer) -> None:
+    boto3.client("sns").subscribe(TopicArn=world.topic_arn, Protocol="email", Endpoint="ops@example.org")
+    cli_faults.edit_response("ListSubscriptionsByTopic", confirming(world.topic_arn, "ops@example.org"), cycles=[0])
+
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert "Alert email" not in shown.output
+
+
+def test_status_reports_the_configured_address_confirmed_beside_an_old_pending_one(
+    world: World, cli_faults: FaultLayer
+) -> None:
+    for endpoint in ("old@example.org", "ops@example.org"):
+        boto3.client("sns").subscribe(TopicArn=world.topic_arn, Protocol="email", Endpoint=endpoint)
+    cli_faults.edit_response("ListSubscriptionsByTopic", confirming(world.topic_arn, "ops@example.org"), cycles=[0])
+
+    shown = alertx("status")
+    raw = json.loads(alertx("status", "--json").output)["alert_email"]
+
+    assert shown.exit_code == 0, shown.output
+    assert "Alert email" not in shown.output
+    assert "Other subscriptions on the topic: 2\n" in shown.output  # old@ and the World's queue
+    assert (raw["state"], raw["email"], raw["pending"]) == ("confirmed", "ops@example.org", [])
+
+
+def test_status_reports_the_configured_address_missing_beside_an_unrelated_confirmed_one(
+    world: World, cli_faults: FaultLayer
+) -> None:
+    boto3.client("sns").subscribe(TopicArn=world.topic_arn, Protocol="email", Endpoint="someone@example.org")
+    cli_faults.edit_response("ListSubscriptionsByTopic", confirming(world.topic_arn, "someone@example.org"),
+                             cycles=[0])
+
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert shown.output.splitlines()[1] == (
+        "Alert email: ops@example.org is not subscribed to the alert topic, so no Alert reaches it. "
+        "To subscribe it again: alertx deploy")
+    assert json.loads(alertx("status", "--json").output)["alert_email"]["state"] == "missing"
+
+
+def saved_settings(world: World, body: bytes | None) -> None:
+    """The saved settings ``<name>/terraform.tfvars.json`` as a deploy left them; None: none."""
+    [record] = stacks.records().values()
+    s3 = boto3.client("s3")
+    if body is None:
+        s3.delete_object(Bucket=record["bucket"], Key="alertx/terraform.tfvars.json")
+    else:
+        s3.put_object(Bucket=record["bucket"], Key="alertx/terraform.tfvars.json", Body=body)
+
+
+@pytest.mark.parametrize("email", [None, ""], ids=["null", "empty"])
+def test_status_says_nothing_of_the_topic_when_no_alert_email_is_configured(
+    world: World, cli_faults: FaultLayer, email: str | None
+) -> None:
+    saved_settings(world, json.dumps({"alert_email": email}).encode())
+    boto3.client("sns").subscribe(TopicArn=world.topic_arn, Protocol="email", Endpoint="someone@example.org")
+
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert "Alert email" not in shown.output and "Other subscriptions" not in shown.output
+    assert json.loads(alertx("status", "--json").output)["alert_email"]["state"] == "none"
+
+
+def test_status_checks_the_saved_address_after_an_older_cli_deployed_another(
+    world: World, cli_faults: FaultLayer
+) -> None:
+    # Deploy A (old@) with this CLI, then B (ops@) with 2.1.0: it rewrites the record, keeps
+    # the fields it does not know, and saves the settings. Only the settings name the address.
+    [key] = stacks.records()
+    stacks.save(dict(stacks.records()[key]) | {
+        "alert_email": "old@example.org", "alert_email_deploy": "2026-12-01T11:00:00+00:00",
+        "last_deploy": "2026-12-01T11:00:00+00:00", "alertx_version": "2.1.0"})
+    saved_settings(world, json.dumps({"alert_email": "ops@example.org"}).encode())
+    for endpoint in ("old@example.org", "ops@example.org"):
+        boto3.client("sns").subscribe(TopicArn=world.topic_arn, Protocol="email", Endpoint=endpoint)
+    cli_faults.edit_response("ListSubscriptionsByTopic", confirming(world.topic_arn, "old@example.org"), cycles=[0])
+
+    shown = alertx("status")
+    raw = json.loads(alertx("status", "--json").output)["alert_email"]
+
+    assert shown.exit_code == 0, shown.output
+    assert shown.output.splitlines()[1].startswith("Alert email: not confirmed."), shown.output
+    assert (raw["state"], raw["email"]) == ("pending", "ops@example.org")
+
+
+def test_status_never_takes_the_address_from_the_stack_record(
+    world: World, settings_lambda: SettingsLambda
+) -> None:
+    # A record naming an address, with matching timestamps, proves nothing across interrupted writes.
+    [key] = stacks.records()
+    stacks.save(dict(stacks.records()[key]) | {
+        "alert_email": "old@example.org", "alert_email_deploy": "2026-12-01T10:00:00+00:00",
+        "last_deploy": "2026-12-01T10:00:00+00:00"})
+    boto3.client("sns").subscribe(TopicArn=world.topic_arn, Protocol="email", Endpoint="old@example.org")
+    settings_lambda.denied.add("GetObject")
+
+    shown = alertx("status")
+    raw = json.loads(alertx("status", "--json").output)["alert_email"]
+
+    assert shown.exit_code == 0, shown.output
+    assert shown.output.splitlines()[1] == "Alert email: unknown (this login cannot read the saved settings)"
+    assert (raw["state"], raw["email"]) == ("unknown", None)
+
+
+SAVED = "the saved settings s3://alertx-tfstate-{account}/alertx/terraform.tfvars.json"
+
+
+@pytest.mark.parametrize(("body", "why"), [
+    (None, SAVED + " are missing; run alertx deploy"),
+    (b"null", SAVED + " are not a JSON object; run alertx deploy"),
+    (b"[]", SAVED + " are not a JSON object; run alertx deploy"),
+    (b'[["alert_email", "ops@example.org"]]', SAVED + " are not a JSON object; run alertx deploy"),
+    (b"{not json", SAVED + " are not JSON; run alertx deploy"),
+    (b"{}", SAVED + " have no alert_email; run alertx deploy"),
+    (b'{"alert_email": 7}', SAVED + " are invalid: alert_email is not a string; run alertx deploy"),
+    ("denied", "this login cannot read the saved settings"),
+], ids=["missing", "null", "list", "pairs", "malformed", "no-key", "not-a-string", "denied"])
+def test_status_says_unknown_of_unusable_saved_settings_and_still_shows_the_holds(
+    world: World, settings_lambda: SettingsLambda, body: bytes | str | None, why: str
+) -> None:
+    reservation = holding(world)
+    boto3.client("sns").subscribe(TopicArn=world.topic_arn, Protocol="email", Endpoint="ops@example.org")
+    if body == "denied":  # the operator policy of docs/safety.md
+        settings_lambda.denied.add("GetObject")
+    else:
+        saved_settings(world, body if isinstance(body, bytes) else None)
+    account = boto3.client("sts").get_caller_identity()["Account"]
+
+    shown = alertx("status")
+    raw = json.loads(alertx("status", "--json").output)["alert_email"]
+
+    assert shown.exit_code == 0, shown.output
+    assert shown.output.splitlines()[1] == f"Alert email: unknown ({why.format(account=account)})", shown.output
+    assert f"{reservation}  training" in shown.output
+    assert raw["state"] == "unknown"
+
+
+def test_status_says_nothing_of_a_saved_setting_with_no_alert_email(
+    world: World, cli_faults: FaultLayer
+) -> None:
+    saved_settings(world, json.dumps({"alert_email": None}).encode())
+    boto3.client("sns").subscribe(TopicArn=world.topic_arn, Protocol="email", Endpoint="ops@example.org")
+
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert "Alert email" not in shown.output
+    assert json.loads(alertx("status", "--json").output)["alert_email"]["state"] == "none"
+
+
+def test_status_says_unknown_and_goes_on_when_the_subscriptions_cannot_be_read(
+    world: World, cli_faults: FaultLayer
+) -> None:
+    cli_faults.error("ListSubscriptionsByTopic", "AuthorizationError", cycles=[0])
+
+    shown = alertx("status")
+    raw = alertx("status", "--json")
+
+    assert shown.exit_code == 0, shown.output
+    assert shown.output.splitlines()[1] == "Alert email: unknown (AuthorizationError: Scripted by the fault layer.)"
+    assert "No Holds.\n" in shown.output
+    assert json.loads(raw.output)["alert_email"]["state"] == "unknown"
+
+
+def test_a_failed_identity_read_after_the_settings_lambda_answered_still_shows_the_holds(
+    world: World, cli_faults: FaultLayer, settings_lambda: SettingsLambda
+) -> None:
+    reservation = holding(world)
+    before = len(settings_lambda.calls)
+    cli_faults.error("GetCallerIdentity", "ExpiredToken", cycles=[0],
+                     when=lambda _: len(settings_lambda.calls) > before)
+
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert f"Hold {reservation} active: open-ended;" in shown.output and f"{reservation}  training" in shown.output
+
+
+def test_an_unreadable_stack_registry_gives_the_bare_release_command(
+    world: World, settings_lambda: SettingsLambda, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reservation = holding(world)
+    real, before = stacks.records, len(settings_lambda.calls)
+
+    def records() -> dict[str, Any]:  # readable to find the stack, then not
+        if len(settings_lambda.calls) > before:
+            raise OSError("stacks.json is gone")
+        return real()
+
+    monkeypatch.setattr(stacks, "records", records)
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert f"Hold {reservation} active: open-ended; AWS bills until it ends the reservation. To end it: " \
+           "alertx release training\n" in shown.output
+
+
+def operator_policy() -> list[dict[str, Any]]:
+    """The operator policy docs/safety.md gives, under "An operator policy"."""
+    from pathlib import Path
+
+    page = (Path(__file__).parent.parent / "docs" / "safety.md").read_text()
+    section = page.split("### An operator policy", 1)[1]
+    return list(json.loads(section.split("```json\n", 1)[1].split("```", 1)[0])["Statement"])
+
+
+def test_the_documented_operator_policy_allows_every_call_status_makes(
+    world: World, settings_lambda: SettingsLambda, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from test_request_cli import remote_record
+
+    remote_record(world)
+    (stacks.directory("config") / "stacks.json").unlink()  # a second machine: it asks S3 for the region
+    calls: set[str] = set()
+    made = boto3.Session
+
+    def session(*args: Any, **kwargs: Any) -> Any:
+        new = made(*args, **kwargs)
+        new.events.register("provide-client-params", lambda model, **_: calls.add(
+            f"{model.service_model.signing_name}:{model.name}"))
+        return new
+
+    monkeypatch.setattr(boto3, "Session", session)
+    boto3.client("sns").subscribe(TopicArn=world.topic_arn, Protocol="email", Endpoint="ops@example.org")
+    bucket = f"alertx-tfstate-{boto3.client('sts').get_caller_identity()['Account']}"
+    # The saved settings, with the s3:GetObject on them that safety.md says to add for the address.
+    made().client("s3").put_object(Bucket=bucket, Key="alertx/terraform.tfvars.json",
+                                   Body=json.dumps({"alert_email": "ops@example.org"}).encode())
+
+    shown = alertx("status")
+    allowed = {action.replace("lambda:InvokeFunction", "lambda:Invoke")
+               for s in operator_policy() for action in ([s["Action"]] if isinstance(s["Action"], str) else s["Action"])}
+
+    assert shown.exit_code == 0 and "Alert email: not confirmed" in shown.output, shown.output
+    assert calls - {"sts:GetCallerIdentity"} == allowed  # GetCallerIdentity needs no permission
+    [read] = [s for s in operator_policy() if s["Sid"] == "ReadTheAlertEmail"]
+    # Exactly the stack's topic, as terraform/main.tf names it, in the example's account and region.
+    assert read == {"Sid": "ReadTheAlertEmail", "Effect": "Allow", "Action": "sns:ListSubscriptionsByTopic",
+                    "Resource": "arn:aws:sns:us-east-1:123456789012:alertx-alerts"}

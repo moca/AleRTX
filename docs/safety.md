@@ -116,7 +116,7 @@ The trade-off: someone with your operator login can now cancel the Holds of this
 
 ### An operator policy
 
-Managing Requests, `alertx status` and `alertx release` need only the right to invoke the alias. With that right, a login can cancel the Holds of this stack. The CLI also reads your identity (`sts:GetCallerIdentity` needs no permission). It reads the stack record in the state bucket by its key, and never lists the bucket. It takes the region of the bucket from the record of the stack on your machine, if `alertx deploy` ran there. Otherwise it asks S3 (`s3:GetBucketLocation`):
+Managing Requests, `alertx status` and `alertx release` need the right to invoke the alias. With that right, a login can cancel the Holds of this stack. The CLI also reads your identity (`sts:GetCallerIdentity` needs no permission). It reads the stack record in the state bucket by its key, and never lists the bucket. It takes the region of the bucket from the record of the stack on your machine, if `alertx deploy` ran there. Otherwise it asks S3 (`s3:GetBucketLocation`). `alertx status` also reads the subscriptions of the alert topic (`sns:ListSubscriptionsByTopic`), to warn when the configured alert email is not confirmed. Without that right, it says `Alert email: unknown`. It finds that address only in the saved settings (`<name>/terraform.tfvars.json`), which every deploy writes. This policy does not allow that read, so status says `Alert email: unknown (this login cannot read the saved settings)`. To read the address, also allow `s3:GetObject` on `arn:aws:s3:::alertx-tfstate-123456789012/alertx/terraform.tfvars.json`:
 
 ```json
 {
@@ -133,6 +133,12 @@ Managing Requests, `alertx status` and `alertx release` need only the right to i
       "Effect": "Allow",
       "Action": "s3:GetObject",
       "Resource": "arn:aws:s3:::alertx-tfstate-123456789012/alertx/stack.json"
+    },
+    {
+      "Sid": "ReadTheAlertEmail",
+      "Effect": "Allow",
+      "Action": "sns:ListSubscriptionsByTopic",
+      "Resource": "arn:aws:sns:us-east-1:123456789012:alertx-alerts"
     },
     {
       "Sid": "FindTheBucketsRegion",

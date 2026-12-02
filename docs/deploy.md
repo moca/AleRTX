@@ -106,6 +106,10 @@ Confirm the SNS email subscription: open the link in the email from AWS Notifica
 run: alertx request add
 ```
 
+The alert email that this deploy applies may be not confirmed, or missing (no subscription of it on the topic). Then deploy asks with the plan confirmation: `If <address> is still not confirmed after the apply, send the confirmation email again? [Y/n]`. With `--yes`, at the end of input, or without a terminal, the answer is no. On yes, after the apply and still under the deploy lock, it reads the subscriptions of the topic once. If the address is still pending or missing, it subscribes that address once (`sns:Subscribe`), so AWS sends a new confirmation email. It never subscribes another address, such as an old one that is still pending. If that read fails, it sends nothing and says so. At the end, it prints the warning that `alertx status` shows, then what it sent. If the deploy lock cannot be released after that, deploy names the lock and fails, but says what it sent. If this apply has just subscribed the email, AWS has just sent the confirmation email: deploy says so and does not ask. AWS does not deliver Alerts to this address until you confirm.
+
+To recover an unconfirmed or missing alert email: run `alertx deploy`, answer yes, and click Confirm subscription in the new email. The link is valid for 2 days. After 48 hours, AWS deletes an unconfirmed subscription. Then the address is missing, and deploy offers to subscribe it again.
+
 You approve the identity and the Terraform plan. After that, hold Requests create billed Holds without asking you. The settings Lambda is the stack's function that saves Requests. Anyone whose login has permission to invoke it can add a hold Request, and so create billed Holds ([safety.md](safety.md#an-operator-policy)).
 
 A second stack in the same account needs a different stack name.

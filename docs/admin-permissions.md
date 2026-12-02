@@ -21,6 +21,9 @@ The `alertx` CLI runs with your own AWS login. The login can come from `aws sso 
 | `deploy` | IAM | `PassRole` | the Cycle and settings roles to Lambda, the scheduler role to EventBridge Scheduler |
 | `request …`, `status`, `release`, `export`, `restore` | Lambda | `InvokeFunction` | the settings Lambda's `live` alias |
 | `request …`, `status`, `release`, `export`, `restore` | S3 | `GetObject` | `<name>/stack.json`; plus `GetBucketLocation` on a machine with no record of the stack |
+| `status` | S3 | `GetObject` | `<name>/terraform.tfvars.json`, the saved settings: which address is the alert email. Without it, `status` says `Alert email: unknown (this login cannot read the saved settings)` |
+| `status`, `deploy` | SNS | `ListSubscriptionsByTopic` | the stack's `<name>-alerts` topic: whether the alert email is confirmed. Without it, `status` says `Alert email: unknown` |
+| `deploy` | SNS | `Subscribe` | the stack's `<name>-alerts` topic: only if you answer yes at "If <address> is still not confirmed after the apply, send the confirmation email again?" |
 | `request add`, `edit` | Service Quotas | `RequestServiceQuotaIncrease` | only if you type `yes` at "File this quota increase?" |
 | `request add`, `edit` | IAM | `CreateServiceLinkedRole` for `servicequotas.amazonaws.com` | the first increase in an account ([below](#why-each-statement)) |
 | `request add`, `edit` | Resource Groups | `GetGroup`, `GetGroupConfiguration` | each group a hold Request names, in each Candidate's region |

@@ -55,6 +55,7 @@ The Lambda engine lives directly in `src/alertx/`. The engine uses only what the
 | `cli/fields.py` | Shared conversions for Request flags and guided answers. |
 | `cli/requests.py` | `alertx request add`, `ls`, `edit` and `rm`: Request flags, the CLI's own check, and the invoke contract of the settings Lambda's `live` alias (exit 2 refused, exit 1 failed). |
 | `cli/holds.py` | `alertx release` (the Hold shown, the exact-`yes` confirmation, `--reservation`) and `alertx status`. |
+| `cli/alert_email.py` | Whether the stack's alert email subscription is confirmed (`status` and `deploy` warn while it is not), and sending its confirmation again. |
 | `cli/backup.py` | `alertx export` and `alertx restore`: the Export file as YAML (PyYAML, CLI-only; the safe loader and dumper, extended only to keep numbers exact and refuse what would re-type a value), the CLI's restore check, and `render()` and `publish()` for teardown (`exclude` by owner key, an atomic write read back byte for byte, never over a file). |
 | `cli/terraform.py` | Version check, staging, provider cache and planning; `apply_staged`, the one plan-and-apply of `alertx deploy` and teardown (account pin, deploy lock, the destroy plan's check). |
 | `cli/gate.py` | The evidence captured under the teardown lock and the ordered checks immediately before each destructive call: the destroy apply, Cancel and DeleteTags, the fence and restore writes, each batch of the state's version deletes, and DeleteBucket (ADR 0015). |

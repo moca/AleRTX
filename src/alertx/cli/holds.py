@@ -8,6 +8,7 @@ prompt, or anything else went wrong.
 """
 
 import json
+from datetime import UTC, datetime
 from collections.abc import Mapping
 from typing import Any, cast
 
@@ -16,7 +17,7 @@ import click
 
 from alertx.holds import DescribedHold
 
-from . import stacks
+from . import alert_email, stacks
 from .requests import Refused, deployed, invoke, stack_option
 
 CONFIRM = "Are you really sure you want to release? Only 'yes' will be accepted"
@@ -156,6 +157,48 @@ def _group_line(group: dict[str, Any]) -> str:
     return f"\n    group {group['group']}: not joined yet; to join it now: {group['command']}"
 
 
+def _doing(row: dict[str, Any], holds: list[DescribedHold], stack: str) -> str:
+    """What a current Request does now. A finished hold Request says whether its Hold may still
+    bill, from the Holds this status read: "finished" alone hid a Hold that bills. ``stack``:
+    the ``--stack`` option the release command needs, if any."""
+    if row["mode"] != "hold" or not row.get("finished"):  # a settings Lambda before 2.1.1 sends no "finished"
+        return str(row["activity"])
+    skipped = "skipped, " if str(row["activity"]).startswith("skipped") else ""
+    own = [h for h in holds if h["owner"] == row["owner"] and h["state"] not in ENDED]
+    if not own:
+        return f"{skipped}finished, Hold ended"
+    several = sum(h["request"] == row["name"] for h in holds) > 1  # then the name alone releases nothing
+
+    def command(hold: DescribedHold) -> str:
+        return f"alertx release{stack} " + (f"--reservation {hold['reservation']}" if several else row["name"])
+
+    return skipped + "finished, " + "; ".join(f"Hold {h['reservation']} {_billed(h, command(h))}" for h in own)
+
+
+ENDED = ("cancelled", "expired", "failed")
+"""The states in which EC2 reports a reservation no longer billed."""
+
+
+def _billed(hold: DescribedHold, release: str) -> str:
+    """Whether the Hold may still bill, and until when. Its end is the scheduled Hold end: AWS
+    ends the reservation, and its billing, only after it (about an hour at most, with an AWS end
+    date). ``release``: the command that releases it."""
+    if hold["released_at"]:
+        return "release started: may still bill until AWS ends it"
+    if hold["state"] is None:
+        what = "may still bill (AWS state not read)"
+    else:
+        grows = f" ({hold['instance_count']} of {hold['full_count']} instances, may grow)" if hold.get("full_count") else ""
+        what = f"{hold['state']}{grows}"
+    if hold["end"]:
+        end = datetime.fromisoformat(hold["end"]).astimezone(UTC).isoformat()
+        return f"{what}: scheduled to end {end}; AWS bills until it ends the reservation"
+    # A release only asks AWS to end it: billing ends when AWS does, not when the command runs.
+    if hold["state"] is None:
+        return f"{what}. To end it: {release}"
+    return f"{what}: open-ended; AWS bills until it ends the reservation. To end it: {release}"
+
+
 @click.command()
 @stack_option
 @click.option("--json", "as_json", is_flag=True, help="Print the settings Lambda's status as it answers it.")
@@ -165,21 +208,29 @@ def status(stack: str | None, as_json: bool) -> None:
     found, alias = deployed(session, stack)
     answer = asked(session, found, alias, "status")
     answer = {k: v for k, v in answer.items() if k not in ("api", "ok")}
+    configured, why = alert_email.configured(session, found)
+    email = alert_email.unknown(why) if why else alert_email.read(session, found, configured)
     if as_json:
+        answer["alert_email"] = email.to_json()
         click.echo(json.dumps(answer, indent=2))
         return
     about = answer["stack"]
+    selector = stacks.selector(found.account, found.name)
     probed = any(c["last_probe"] for row in answer["requests"] for c in row["candidates"])
     last = (f", last Probe {about['last_probe']}" if about["last_probe"]
             else ", last Probe time unknown" if probed else ", no Probe yet")
     lines = [f"Stack {about['name']}: account {about['account']}, {about['region']}, "
-             f"Probe every {about['probe_frequency_minutes']} min{last}", *unread_document(answer), ""]
+             f"Probe every {about['probe_frequency_minutes']} min{last}",
+             *filter(None, [email.line(f"alertx deploy{selector}")]),
+             *([f"Other subscriptions on the topic: {email.others}"] if email.others and email.state != "unknown"
+               else []),
+             *unread_document(answer), ""]
     if answer["requests"]:
         lines.append("Requests:")
         for row in answer["requests"]:
             if row["current"]:
                 mode = f"{row['mode']}, Request id {row['request_id']}" if row["request_id"] is not None else row["mode"]
-                lines.append(f"  {row['name']} ({mode}): {row['activity']}")
+                lines.append(f"  {row['name']} ({mode}): {_doing(row, answer['holds'], selector)}")
             elif row["current"] is None:
                 lines.append(f"  {owned_by(row | {'request': row['name']})}: {row['activity']}")
             else:
@@ -209,6 +260,14 @@ def status(stack: str | None, as_json: bool) -> None:
         )
     else:
         lines.append("No Holds.")
+    # A hold Probe's Create may have made a reservation the state does not name yet (a lost
+    # reply). Its mode is the one saved with its intent; a settings Lambda before 2.1.1 sends
+    # none, so its Probe may be a hold one.
+    lines.extend(
+        f"A hold Probe is not settled yet: AWS may already bill a reservation for {name}. "
+        "Run alertx status again after the next Cycle."
+        for name in dict.fromkeys(w["request"] for w in answer["pending"]
+                                  if w["kind"] == "probe_intent" and w.get("mode", "hold") == "hold"))
     lines.append("")
     if answer["pending"]:
         lines.append("Pending work:")
