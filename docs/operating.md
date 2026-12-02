@@ -194,7 +194,7 @@ A hold Request finishes searching when it gets its first Hold. Ending the Hold n
 
 If several Holds have the same Request name, run `alertx release --reservation cr-…` with each reservation ID you want to release. Check each ID with `alertx status`.
 
-**Restarting a search.** Release any active Holds under the name and check that they have ended. Then remove the Request and add it again. Adding it while an old Hold is active can create a second billed Hold.
+**Restarting a search.** Release any active Holds under the name and check that they have ended. Then remove the Request and add it again. Adding it while an old Hold has not ended can create a second billed Hold.
 
 **Stopping everything.** Run `alertx teardown` to remove the stack. Choose to cancel the reservations to end their billing. See [Teardown](teardown.md).
 
