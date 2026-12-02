@@ -8,10 +8,11 @@ from datetime import UTC, datetime
 from typing import Any
 
 import click
-from botocore.exceptions import BotoCoreError, ClientError, ConnectionClosedError, ConnectionError, HTTPClientError
+from botocore import exceptions as botocore_errors
+from botocore.exceptions import BotoCoreError, ClientError
 
 
-UNCERTAIN = (ConnectionError, HTTPClientError, ConnectionClosedError)
+UNCERTAIN = (botocore_errors.ConnectionError, botocore_errors.HTTPClientError)
 """A call whose outcome is unknown: it timed out, or its connection failed, so AWS may still
 have done it (a read or connect timeout, a connection error); unlike a ClientError, an answer."""
 
