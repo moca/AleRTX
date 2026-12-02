@@ -990,3 +990,50 @@ def test_a_deploy_whose_bucket_name_s3_keeps_releasing_creates_nothing(
     assert not boto3.client("s3").list_buckets()["Buckets"]
     assert not log.exists() or "plan " not in log.read_text()
     assert not records()
+
+
+@pytest.fixture
+def no_default_region(emulator: Emulator, log: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A login with no default region: no AWS_REGION or AWS_DEFAULT_REGION, no region in the profile."""
+    monkeypatch.delenv("AWS_REGION")
+    monkeypatch.delenv("AWS_DEFAULT_REGION")
+    config = tmp_path / "aws-config"
+    config.write_text("".join(
+        line for line in (emulator.config_dir / "config").read_text().splitlines(keepends=True)
+        if not line.strip().startswith("region")))
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(config))
+    boto3.DEFAULT_SESSION = None
+    assert boto3.Session().region_name is None
+    plain = boto3.Session.client
+
+    def client(self: Any, service: str, region_name: str | None = None, **kwargs: Any) -> Any:
+        # Real AWS answers STS with no region at its global endpoint, signed for us-east-1; a
+        # custom endpoint URL, as the emulator's, needs a region to sign.
+        if service == "sts" and region_name is None and self.region_name is None:
+            region_name = "us-east-1"
+        return plain(self, service, region_name=region_name, **kwargs)
+
+    monkeypatch.setattr(boto3.Session, "client", client)
+
+
+def test_a_first_deploy_with_no_default_region_asks_for_the_home_region(
+    log: Path, no_default_region: None
+) -> None:
+    answers = ["", "eu-west-1", "yes", "owner@example.org", "", "", "", "", "", "yes"]
+    result = CliRunner().invoke(main, ["deploy"], input="\n".join(answers) + "\n")
+
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert "Home region:" in result.output
+    assert local_record("alertx")["region"] == "eu-west-1"
+    assert "apply " in log.read_text()
+
+
+def test_a_first_deploy_with_no_default_region_and_yes_names_the_flag(
+    log: Path, no_default_region: None
+) -> None:
+    result = CliRunner().invoke(main, ["deploy", "--yes", "--alert-email", "ops@example.org"])
+
+    assert result.exit_code, result.output
+    assert "--home-region" in result.output and "AWS_REGION" in result.output
+    assert "malformed" not in result.output
+    assert not boto3.client("s3", region_name="us-east-1").list_buckets()["Buckets"]

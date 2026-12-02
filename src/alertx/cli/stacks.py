@@ -44,6 +44,16 @@ def default_name(session: Any, region: str | None) -> str:
     return str(names[0]) if len(names) == 1 else "alertx"
 
 
+def local_region(session: Any, name: str) -> str | None:
+    """The region this machine records for the stack ``name`` of the current account, if any."""
+    known = records()
+    if not known:
+        return None
+    account = session.client("sts", region_name=session.region_name).get_caller_identity()["Account"]
+    region = (known.get(f"{account}/{name}") or known.get(name) or {}).get("region")
+    return region if isinstance(region, str) else None
+
+
 RECORD_TYPES: dict[str, tuple[tuple[type, ...], str]] = {
     "name": ((str,), "a string"),
     "account": ((str,), "a string"),
@@ -168,13 +178,19 @@ def resolve_stack(
         raise click.ClickException(
             f"Existing bucket {bucket} has no stack record. Verify ownership and use --state-bucket to adopt it as user-owned."
         )
+    first = actual or region or session.region_name
+    if not (remote or local or first):
+        raise click.ClickException(
+            f"Can't tell the home region of the new stack {name}: this login has no default region. "
+            "Supply --home-region, or set AWS_REGION."
+        )
     record = (
         remote
         or local
         or dict(
             name=name,
             account=account,
-            region=actual or region or session.region_name,
+            region=first,
             bucket=bucket,
             bucket_created=not actual,
         )
