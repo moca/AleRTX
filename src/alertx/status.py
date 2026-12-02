@@ -146,8 +146,10 @@ def pending_work(generation: Generation) -> list[dict[str, Any]]:
         where = {"request": generation.name, "request_id": generation.request_id, "owner": generation.owner,
                  "current": generation.current, "candidate": display_key(key)}
         if (intent := state.probe_intent) is not None:
+            # The mode saved with the intent: the Request may since be removed or edited.
             found.append(where | {"kind": "probe_intent", "region": intent.request.region,
-                                  "instance_type": intent.request.instance_type})
+                                  "instance_type": intent.request.instance_type,
+                                  "mode": intent.request.mode.value})
         if (release := state.pending_release) is not None:
             found.append(where | {"kind": "pending_release", "reservation": release.reservation_id,
                                   "region": release.request.region})

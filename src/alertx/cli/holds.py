@@ -257,13 +257,14 @@ def status(stack: str | None, as_json: bool) -> None:
         )
     else:
         lines.append("No Holds.")
-    modes = {row["owner"]: row["mode"] for row in answer["requests"]}
-    # A hold Probe's Create may have made a reservation the state does not name yet (a lost reply).
+    # A hold Probe's Create may have made a reservation the state does not name yet (a lost
+    # reply). Its mode is the one saved with its intent; a settings Lambda before 2.1.1 sends
+    # none, so its Probe may be a hold one.
     lines.extend(
         f"A hold Probe is not settled yet: AWS may already bill a reservation for {name}. "
         "Run alertx status again after the next Cycle."
         for name in dict.fromkeys(w["request"] for w in answer["pending"]
-                                  if w["kind"] == "probe_intent" and modes.get(w["owner"]) == "hold"))
+                                  if w["kind"] == "probe_intent" and w.get("mode", "hold") == "hold"))
     lines.append("")
     if answer["pending"]:
         lines.append("Pending work:")

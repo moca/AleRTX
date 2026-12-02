@@ -697,6 +697,47 @@ def test_status_warns_that_an_unsettled_hold_probe_may_already_bill(world: World
             "Run alertx status again after the next Cycle.\n") in shown.output
 
 
+def test_status_warns_of_an_unsettled_hold_probe_whose_request_was_removed(
+    world: World, settings_lambda: SettingsLambda
+) -> None:
+    world.faults.reply_lost("CreateCapacityReservation", cycles=[world.cycle])
+    added = alertx("request", "add", "--name", "training", "--mode", "hold", "--candidate", "g4dn.xlarge:1:us-east-1")
+    assert added.exit_code == 0, added.output
+    world.run_cycle()
+    assert alertx("request", "rm", "training", "--yes").exit_code == 0  # before the next Cycle
+    assert [r["State"] for r in world.reservations()] == ["active"]
+
+    shown = alertx("status")
+    raw = json.loads(alertx("status", "--json").output)
+
+    assert shown.exit_code == 0, shown.output
+    assert ("No Holds.\nA hold Probe is not settled yet: AWS may already bill a reservation for training. "
+            "Run alertx status again after the next Cycle.\n") in shown.output
+    assert [w["mode"] for w in raw["pending"] if w["kind"] == "probe_intent"] == ["hold"]
+
+
+def test_status_warns_of_an_unsettled_probe_from_a_lambda_that_does_not_say_its_mode(
+    world: World, settings_lambda: SettingsLambda
+) -> None:
+    world.faults.reply_lost("CreateCapacityReservation", cycles=[world.cycle])
+    added = alertx("request", "add", "--name", "training", "--mode", "hold", "--candidate", "g4dn.xlarge:1:us-east-1")
+    assert added.exit_code == 0, added.output
+    world.run_cycle()
+    assert alertx("request", "rm", "training", "--yes").exit_code == 0
+
+    def without_mode(event: dict[str, Any], context: Any) -> dict[str, Any]:
+        answer = settings.handler(event, context, now=world.now)
+        for work in answer.get("pending", []):
+            work.pop("mode", None)
+        return answer
+
+    settings_lambda.answer = without_mode
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert "A hold Probe is not settled yet: AWS may already bill a reservation for training." in shown.output
+
+
 UNCONFIRMED = ("Alert email: not confirmed. Alerts are not delivered until you click Confirm subscription "
                "in the email from AWS Notifications. To send it again: alertx deploy\n")
 
