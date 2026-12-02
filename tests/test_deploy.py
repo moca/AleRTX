@@ -1212,6 +1212,38 @@ def test_a_lock_release_failure_after_the_resend_says_it_was_sent_and_names_the_
             "succeeded. If no deploy is running, remove the lock.\n") in result.output
 
 
+def test_a_lost_subscribe_reply_says_the_subscription_could_not_be_verified(
+    log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    subscribes = pending_alert_email(monkeypatch, "other@example.org", faults=(faults := FaultLayer()))
+    faults.reply_lost("Subscribe", cycles=[0])  # SNS subscribes ops@, and its reply never arrives
+
+    result = CliRunner().invoke(main, ["deploy", "--alert-email", "ops@example.org"], input=INTERACTIVE + "Y\n")
+
+    assert result.exit_code == 0, result.output
+    assert [s["Endpoint"] for s in subscribes] == ["ops@example.org"]
+    assert ("The alert email subscription could not be verified (Read timeout on endpoint URL: \"scripted by the "
+            "fault layer\"). Run alertx status to check it.\n") in result.output
+    assert "was not subscribed" not in result.output and "not sent again" not in result.output
+
+
+def test_a_lost_lock_delete_reply_says_the_lock_may_not_be_released(
+    log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pending_alert_email(monkeypatch, faults=(faults := FaultLayer()))
+    faults.reply_lost("DeleteObject", cycles=[0], when=lambda params: params["Key"] == "alertx/deploy.lock")
+
+    result = CliRunner().invoke(main, ["deploy", "--alert-email", "ops@example.org"], input=INTERACTIVE + "Y\n")
+
+    assert result.exit_code == 1, result.output
+    assert "Confirmation email sent again to ops@example.org.\n" in result.output
+    [record] = records().values()
+    assert (f"Error: The deploy lock s3://{record['bucket']}/alertx/deploy.lock may not be released (Read timeout "
+            "on endpoint URL: \"scripted by the fault layer\"). Check whether it still exists before you remove "
+            "it.") in result.output
+    assert "was not released" not in result.output and "remove the lock." not in result.output
+
+
 def test_a_teardown_started_while_the_question_is_open_stops_the_apply_and_sends_nothing(
     log: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

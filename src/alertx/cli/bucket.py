@@ -8,7 +8,12 @@ from datetime import UTC, datetime
 from typing import Any
 
 import click
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import BotoCoreError, ClientError, ConnectionClosedError, ConnectionError, HTTPClientError
+
+
+UNCERTAIN = (ConnectionError, HTTPClientError, ConnectionClosedError)
+"""A call whose outcome is unknown: it timed out, or its connection failed, so AWS may still
+have done it (a read or connect timeout, a connection error); unlike a ClientError, an answer."""
 
 
 def location(s3: Any, bucket: str, account: str) -> str | None:
@@ -251,12 +256,20 @@ def deploy_lock(s3: Any, bucket: str, name: str, arn: str, started: datetime | N
         raise
     try:
         s3.delete_object(Bucket=bucket, Key=key)
+    except UNCERTAIN as exc:
+        raise LockNotReleased(f"The deploy lock s3://{bucket}/{key} may not be released ({exc}). Check whether "
+                              "it still exists before you remove it.", uncertain=True) from exc
     except (ClientError, BotoCoreError) as exc:
         raise LockNotReleased(f"The deploy lock s3://{bucket}/{key} was not released ({exc}).") from exc
 
 
 class LockNotReleased(click.ClickException):
     """The deploy lock's release failed after the block it guarded succeeded."""
+
+    def __init__(self, message: str, uncertain: bool = False) -> None:
+        super().__init__(message)
+        self.uncertain = uncertain
+        """Whether the delete may have taken effect: its reply was lost."""
 
 
 def exists(s3: Any, bucket: str, key: str) -> bool:

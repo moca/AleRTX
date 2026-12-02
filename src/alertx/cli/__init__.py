@@ -206,8 +206,8 @@ def _deploy(
                     sent = _resend(session, replace(stack, outputs=outputs), configured)
         except bucket.LockNotReleased as exc:
             _report_alert_email(session, replace(stack, outputs=outputs), configured, subscribing, sent)
-            raise click.ClickException(
-                f"{exc.message} The apply succeeded. If no deploy is running, remove the lock.") from exc
+            advice = "" if exc.uncertain else " If no deploy is running, remove the lock."
+            raise click.ClickException(f"{exc.message} The apply succeeded.{advice}") from exc
     _report_alert_email(session, replace(stack, outputs=outputs), configured, subscribing, sent)
     click.echo(
         "Confirm the SNS email subscription: open the link in the email from AWS Notifications, then click "
@@ -258,6 +258,9 @@ def _resend(session: Any, stack: stacks.Stack, configured: str) -> Resent:
         return Resent(email, f"Alert email: {configured} is confirmed now: the confirmation email was not sent again.")
     try:
         alert_email.resend(session, stack, email)
+    except bucket.UNCERTAIN as exc:  # SNS may have subscribed it
+        return Resent(email, f"The alert email subscription could not be verified ({exc}). Run alertx status to "
+                             "check it.")
     except (BotoCoreError, ClientError) as exc:
         not_sent = "The alert email was not subscribed" if email.state == "missing" else \
             "The confirmation email was not sent again"
