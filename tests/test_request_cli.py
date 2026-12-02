@@ -588,6 +588,27 @@ def test_candidate_edit_flags_take_effect_from_next_cycle(settings_lambda: Setti
                          "--remove-candidate": ["g5.xlarge"]}[flags[0]]
 
 
+def test_rm_without_a_hold_keeps_the_usual_confirmation(settings_lambda: SettingsLambda) -> None:
+    assert alertx("request", "add", "--name", "train", "--candidate", "g5.xlarge:1:us-east-1").exit_code == 0
+    result = CliRunner().invoke(main, ["request", "rm", "train"], input="no\n")
+    assert result.output == "Remove train  notify  1. g5.xlarge × 1 us-east-1, any AZ? [y/N]: no\nAborted!\n"
+
+
+def test_rm_warns_before_confirmation_and_defaults_to_keeping_the_request(world: World, settings_lambda: SettingsLambda) -> None:
+    assert alertx("request", "add", "--name", "train", "--mode", "hold", "--ends", "1h",
+                  "--candidate", "g5.xlarge:1:us-east-1").exit_code == 0
+    world.run_cycle()
+    [hold] = json.loads(alertx("status", "--json").output)["holds"]
+    result = CliRunner().invoke(main, ["request", "rm", "train"], input="\n")
+    warning, prompt, _ = result.output.partition("Remove the Request and keep the Hold? [y/N]")
+    assert prompt, result.output
+    for detail in (hold["reservation"], "g5.xlarge × 1", "us-east-1", hold["end"],
+                   "AWS bills it until it ends. Removing the Request does not end it", "alertx release train"):
+        assert detail in warning
+    assert result.exit_code != 0
+    assert [r["name"] for r in json.loads(alertx("request", "ls", "--json").output)] == ["train"]
+
+
 def test_rm_keeps_live_hold_and_add_warns_before_a_second_hold(world: World, settings_lambda: SettingsLambda) -> None:
     args = ("request", "add", "--name", "train", "--mode", "hold", "--ends", "1h",
             "--candidate", "g5.xlarge:1:us-east-1")
@@ -596,7 +617,11 @@ def test_rm_keeps_live_hold_and_add_warns_before_a_second_hold(world: World, set
     [reservation] = world.reservations()
     reservation_id = reservation["CapacityReservationId"]
     removed = alertx("request", "rm", "train", "--yes")
-    assert reservation_id in removed.output and "alertx release train" in removed.output
+    warning, removed_line, _ = removed.output.partition("Removed train")
+    assert removed.exit_code == 0 and removed_line, removed.output
+    assert reservation_id in warning and "alertx release train" in warning
+    assert "AWS bills it until it ends. Removing the Request does not end it" in warning
+    assert "[y/N]" not in warning
     assert reservation_id in alertx("request", "ls").output
     assert world.reservations()[0]["State"] == "active"
     declined = alertx(*args)

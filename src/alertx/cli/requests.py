@@ -618,9 +618,19 @@ def edit(stack: str | None, name: str, mode: str | None, ends: str | None, match
 @click.option("--based-on", type=click.IntRange(min=1), help="Version shown by an uncertain removal.")
 def rm(stack: str | None, name: str, yes: bool, op_id: uuid.UUID | None, based_on: int | None) -> None:
     """Remove a Request. Its Hold keeps running."""
+    from .holds import asked, capacity
+
     session, found, alias, version, before = read_named(stack, name, based_on)
+
+    holds = asked(session, found, alias, "release", name=name, preview=True)["holds"]
+    prompt = f"Remove {summary(before, 0)}?"
+    if holds:
+        for hold in holds:
+            click.echo(f"{hold['reservation']}: {capacity(hold)}, Hold end: {hold['end'] or 'open-ended'}")
+        click.echo(f"AWS bills it until it ends. Removing the Request does not end it. To end it: alertx release {name}")
+        prompt = "Remove the Request and keep the Hold?"
     if not yes:
-        click.confirm(f"Remove {summary(before, 0)}?", abort=True)
+        click.confirm(prompt, abort=True)
     sent = str(op_id or uuid.uuid4())
     answer = invoke(session, found, alias, "rm", sent, based_on=version, name=name)
     click.echo(f"Removed {name} (v{answer['version']}).")
