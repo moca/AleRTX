@@ -72,7 +72,7 @@ alertx request ls            # list the Requests (read-only)
 alertx request rm <name>     # remove a Request
 ```
 
-Removing a hold Request does not end its Hold. See [Releasing a Hold](#releasing-a-hold).
+To end a Hold and remove its Request, see [Stop a Request](#stop-a-request).
 
 ## `alertx status`
 
@@ -178,7 +178,25 @@ Released cr-0123456789abcdef0: Hold ended (AWS reports it cancelled). The Hold e
 - `Released cr-…: Hold ended (AWS reports it cancelled)` means that AWS confirmed the cancel, so billing ended. `Release started; the next Cycle verifies it and emails you` means that the cancel is still pending, or that the Hold already ended and only its Alert is pending. Then run `alertx status`. Billing has ended when the reservation ID is no longer under Holds. `a hold_ended Alert to send` under Pending work is only the email. An open-ended Hold has no AWS end date, so AWS bills it until a cancel succeeds.
 - One Request name can have more than one Hold. For example, you remove a Request that still has a Hold, and then you add a Request with the same name. In this case, the command lists the Holds and asks you to give `--reservation cr-…`.
 
-The Request is finished in all cases. To search again, remove it with `alertx request rm <name>` and add it again.
+To remove the Request or start a new search, see [Stop a Request](#stop-a-request).
+
+## Stop a Request
+
+For a Notify Request or a hold Request that has yet to find capacity, run `alertx request rm <name>`.
+
+After removing a searching hold Request, check `alertx status` after the next Cycle and release any Hold that appears.
+
+A hold Request finishes searching when it gets its first Hold. Ending the Hold never restarts that search. Removing the Request leaves its Hold running.
+
+1. If the Hold has not ended, run `alertx release <name>`. Instances using it keep running at On-Demand rates. For a timed Hold, you can also wait for it to end by itself.
+2. Run `alertx status` until the reservation ID is no longer under Holds. This confirms that billing for the Hold has ended. If release prints `Release started`, the cancel or the Hold ended Alert may still be pending.
+3. Run `alertx request rm <name>`.
+
+If several Holds have the same Request name, run `alertx release --reservation cr-…` with each reservation ID you want to release. Check each ID with `alertx status`.
+
+**Restarting a search.** Release any active Holds under the name and check that they have ended. Then remove the Request and add it again. Adding it while an old Hold has not ended can create a second billed Hold.
+
+**Stopping everything.** Run `alertx teardown` to remove the stack. Choose to cancel the reservations to end their billing. See [Teardown](teardown.md).
 
 ## Troubleshooting
 

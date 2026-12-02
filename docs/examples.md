@@ -81,7 +81,7 @@ You stop your g6e.xlarge instance every evening. Some mornings, AWS cannot start
 
 This example searches for capacity in the zone of your instance, from 08:00 to 10:00 Paris time on working days. When AleRTX finds capacity, it holds it for 9 hours. The schedule uses your time zone (Europe/Paris). The region is where the GPU runs. AWS does not offer g6e.xlarge in Paris (eu-west-3) or Ireland (eu-west-1), so the instance is in Frankfurt (eu-central-1).
 
-The Request finishes at its first Hold. With `MON-FRI`, AleRTX holds only on the first working morning with capacity. For another day, remove the Request with `alertx request rm dev` after 10:00, and add it again.
+The Request finishes at its first Hold. With `MON-FRI`, AleRTX holds only on the first working morning with capacity. For another day, wait until `alertx status` no longer lists the Hold. Then run `alertx request rm dev` and add the Request again. Adding it again before the old Hold ends can make a second billed Hold.
 
 **One-time setup.** Create a Capacity Reservation group for this instance only, with the AWS CLI. The console creates the wrong group type ([consumers.md](consumers.md#capacity-reservation-groups)).
 

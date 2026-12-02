@@ -631,17 +631,49 @@ def edit(stack: str | None, name: str, mode: str | None, ends: str | None, match
 @click.option("--based-on", type=click.IntRange(min=1), help="Version shown by an uncertain removal.")
 def rm(stack: str | None, name: str, yes: bool, op_id: uuid.UUID | None, based_on: int | None) -> None:
     """Remove a Request. Its Hold keeps running."""
+    # holds imports requests, so load its preview helpers when rm runs.
+    from .holds import asked, capacity, owned_by
+
     session, found, alias, version, before = read_named(stack, name, based_on)
+
+    try:
+        preview = asked(session, found, alias, "release", name=name, preview=True)
+    except click.ClickException:
+        preview = {}
+        lookup_failed = True
+        click.echo(f"Could not check for Holds: AWS may still bill a Hold of {name}. Check with `alertx status`.")
+    else:
+        lookup_failed = False
+        if "pending_hold_probes" not in preview:
+            click.echo("This stack runs an older version: run `alertx deploy` to also check Probes that may still make a Hold.")
+    holds = preview.get("holds", [])
+    pending = preview.get("pending_hold_probes", [])
+    prompt = f"Remove {summary(before, 0)}?"
+    if holds:
+        for hold in holds:
+            label = hold["reservation"] if len(holds) == 1 else f"alertx release --reservation {hold['reservation']}"
+            click.echo(f"{owned_by(hold)}: {capacity(hold)}, Hold end: {hold['end'] or 'open-ended'}  {label}")
+        if len(holds) == 1:
+            click.echo(f"AWS bills it until it ends. Removing the Request does not end it. To end it: alertx release {name}")
+        else:
+            click.echo("AWS bills each Hold until it ends. Removing the Request does not end these Holds.")
+    for work in pending:
+        detail = work.get("reservation") or "a Probe to settle"
+        click.echo(f"AWS may already bill a reservation for {name} ({work['candidate']}: {detail}). "
+                   "A Cycle can still save it as a Hold. Check `alertx status` after removal and release any Hold.")
+    if holds or pending or lookup_failed:
+        prompt = f"{summary(before, 0)}\nRemove the Request and keep the Hold?"
     if not yes:
-        click.confirm(f"Remove {summary(before, 0)}?", abort=True)
+        click.confirm(prompt, abort=True)
     sent = str(op_id or uuid.uuid4())
     answer = invoke(session, found, alias, "rm", sent, based_on=version, name=name)
     click.echo(f"Removed {name} (v{answer['version']}).")
     if answer.get("pending"):
         click.echo("Pending work still completes.")
+    previewed = {hold["reservation"] for hold in holds}
     for hold in answer.get("holds", []):
-        click.echo(f"{hold['reservation']}: The Hold keeps running until {hold['end']}. "
-                   f"To end it now: `alertx release {name}`")
+        if hold["reservation"] not in previewed:
+            click.echo(f"A Hold keeps running. To end it: alertx release --reservation {hold['reservation']}")
     change_email(answer, sent, version)
 
 
