@@ -1326,3 +1326,28 @@ def test_rm_allows_confirmation_when_the_hold_lookup_fails(settings_lambda: Sett
     assert result.exit_code == 0 and warning in result.output.partition("Removed train")[0]
     assert "Removed train" in result.output and "Release not started" not in result.output
     assert ("[y/N]" in result.output) == (confirmed == "interactive")
+
+
+@pytest.mark.parametrize("has_hold", [False, True], ids=["notify", "with-hold"])
+def test_rm_with_an_older_settings_lambda(world: World, settings_lambda: SettingsLambda, has_hold: bool) -> None:
+    flags = ("--mode", "hold", "--ends", "1h") if has_hold else ()
+    assert alertx("request", "add", "--name", "train", "--candidate", "g5.xlarge:1:us-east-1", *flags).exit_code == 0
+    if has_hold:
+        world.run_cycle()
+
+    def older(event: dict[str, Any], context: Any) -> dict[str, Any]:
+        answer = settings.handler(event, context)
+        if event["op"] == "release" and event["preview"]:
+            answer.pop("pending_hold_probes")
+        return answer
+
+    settings_lambda.answer = older
+    result = CliRunner().invoke(main, ["request", "rm", "train"], input="no\n")
+    notice = "This stack runs an older version: run `alertx deploy` to also check Probes that may still make a Hold."
+    assert result.exit_code == 1
+    if has_hold:
+        before, prompt, _ = result.output.partition("Remove the Request and keep the Hold? [y/N]")
+        assert prompt and before.splitlines().count(notice) == 1
+        assert world.reservations()[0]["CapacityReservationId"] in before and "Could not check" not in before
+    else:
+        assert result.output == notice + "\nRemove train  notify  1. g5.xlarge × 1 us-east-1, any AZ? [y/N]: no\nAborted!\n"

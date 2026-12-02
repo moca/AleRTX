@@ -618,6 +618,7 @@ def edit(stack: str | None, name: str, mode: str | None, ends: str | None, match
 @click.option("--based-on", type=click.IntRange(min=1), help="Version shown by an uncertain removal.")
 def rm(stack: str | None, name: str, yes: bool, op_id: uuid.UUID | None, based_on: int | None) -> None:
     """Remove a Request. Its Hold keeps running."""
+    # holds imports requests, so load its preview helpers when rm runs.
     from .holds import asked, capacity, owned_by
 
     session, found, alias, version, before = read_named(stack, name, based_on)
@@ -626,9 +627,12 @@ def rm(stack: str | None, name: str, yes: bool, op_id: uuid.UUID | None, based_o
         preview = asked(session, found, alias, "release", name=name, preview=True)
     except click.ClickException:
         preview = {}
-    lookup_failed = "pending_hold_probes" not in preview
-    if lookup_failed:
+        lookup_failed = True
         click.echo(f"Could not check for Holds: AWS may still bill a Hold of {name}. Check with `alertx status`.")
+    else:
+        lookup_failed = False
+        if "pending_hold_probes" not in preview:
+            click.echo("This stack runs an older version: run `alertx deploy` to also check Probes that may still make a Hold.")
     holds = preview.get("holds", [])
     pending = preview.get("pending_hold_probes", [])
     prompt = f"Remove {summary(before, 0)}?"
