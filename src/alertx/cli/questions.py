@@ -142,8 +142,9 @@ class Question(Enum):
     )
     END = (
         "ends", "Hold end",
-        "When the Hold ends, for example open (until you release it), 8h, 90m or 2d (after AleRTX makes it), "
-        f"or {DEADLINE_EXAMPLE}.",
+        "When the Hold ends. AWS bills it until then. Type a duration (for example 8h), "
+        f"a date and time (for example {DEADLINE_EXAMPLE}), or open.\n"
+        "open bills until you run alertx release.",
     )
     MATCH = (
         "matching", "Instance matching",
@@ -346,8 +347,9 @@ def collect(
     raw: dict[str, Any] = old | dict(name=name, mode=mode, candidates=[])
     partial = values.get("partial")
     if mode == "hold":
-        end = old.get("hold_end") or {}
-        end_text = hold_end_text(end)
+        # An edited Hold keeps its end (omitted is open) as the default; a new Hold has none,
+        # since open bills until it is released.
+        end_text = hold_end_text(old.get("hold_end") or {}) if old.get("mode") == "hold" else None
 
         def future_end(text: str) -> dict[str, Any]:
             end = hold_end(text)

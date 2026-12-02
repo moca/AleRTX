@@ -1053,7 +1053,7 @@ def test_the_owners_guided_hold_add_asks_about_partial_capacity_only_above_one_i
 
     monkeypatch.setattr(requests, "invoke", lookup)
     answers = [
-        "train", "hold", "", "",  # name, mode, Hold end, matching
+        "train", "hold", "open", "",  # name, mode, Hold end (no default: typed), matching
         "y", "workload=training", "team=ml", "",  # two Hold tags
         "",  # no group
         "continuous",
@@ -1086,7 +1086,7 @@ def test_a_guided_edit_of_partial_candidates_keeps_their_answers_as_defaults(mon
     assert stack.saved[0]["candidates"] == [first, second]
 
 
-HOLD_START = ["train", "hold", "", ""]  # name, mode, Hold end, matching
+HOLD_START = ["train", "hold", "open", ""]  # name, mode, Hold end (no default: typed), matching
 CANDIDATE_DEFAULTS = ["", "", "", "", "", "", "yes", ""]  # schedule, type, count, region, AZ, another; save; no other
 
 
@@ -1164,7 +1164,7 @@ def test_a_guided_add_explains_each_question_once_just_above_it(monkeypatch: pyt
     stack.free = 100
     Q = questions.Question
     result = run(["add"], [
-        "train", "hold", "", "", "y", "team=ml", "", "",  # name, mode, end, matching, one tag, no group
+        "train", "hold", "open", "", "y", "team=ml", "", "",  # name, mode, end, matching, one tag, no group
         "", "", "2", "", "y", "use1-az1", "", "y",  # schedule; Candidate 1 in use1-az1; another
         "g5.xlarge", "2", "", "n", "", "n", "yes", "",  # Candidate 2; save; no other Request
     ])
@@ -1223,7 +1223,7 @@ def accepted_copied_tag(text: str) -> bool:
 Q = questions.Question
 EXAMPLES = [
     (Q.NAME, "training", validation.valid_name),
-    *[(Q.END, end, accepted_end) for end in ("open", "8h", "90m", "2d", questions.DEADLINE_EXAMPLE)],
+    *[(Q.END, end, accepted_end) for end in ("open", "8h", questions.DEADLINE_EXAMPLE)],
     (Q.ADD_TAGS, "workload=training", accepted_tag),
     (Q.TAGS, "workload=training", accepted_tag),
     (Q.GROUPS, "gpu-training", lambda text: not validation.check_groups([text]) and accepted_request(groups=[text])),
@@ -1249,3 +1249,48 @@ def test_each_example_in_the_help_is_accepted_by_its_parser(
 ) -> None:
     assert example in explanation(question)
     assert accepted(example)
+
+
+AFTER_END = ["", "n", "", *CANDIDATE_DEFAULTS]  # matching, no tags, no group; then the Candidate defaults
+
+
+def test_a_guided_hold_add_has_no_default_end_and_asks_again_on_enter(monkeypatch: pytest.MonkeyPatch) -> None:
+    stack = StackSession(monkeypatch)
+    stack.free = 100
+    result = CliRunner().invoke(main, ["request", "add"], input="\n".join(["train", "hold", "", ""]) + "\n")
+
+    assert result.exit_code, result.output  # the input ends while Hold end still waits for an answer
+    assert result.output.count("Hold end: ") == 3, result.output
+    assert "Hold end [" not in result.output
+    assert not stack.saved
+
+
+@pytest.mark.parametrize("typed,end", [("8h", {"kind": "duration", "hours": 8}), ("open", {"kind": "open"})])
+def test_a_guided_hold_add_saves_the_end_typed_after_an_empty_answer(
+    monkeypatch: pytest.MonkeyPatch, typed: str, end: dict[str, Any]
+) -> None:
+    stack = StackSession(monkeypatch)
+    stack.free = 100
+    result = run(["add"], ["train", "hold", "", typed, *AFTER_END])
+
+    assert result.output.count("Hold end: ") == 2
+    assert stack.saved[0]["hold_end"] == end
+
+
+def test_the_hold_end_help_says_what_open_bills(monkeypatch: pytest.MonkeyPatch) -> None:
+    help = explanation(questions.Question.END)
+
+    assert len(help.splitlines()) <= 2
+    assert "AWS bills it until then" in help and "open bills until you run alertx release" in help
+
+
+def test_a_guided_edit_keeps_the_hold_end_as_its_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    stack = StackSession(monkeypatch)
+    stack.free = 100
+    candidate = request_fields.candidate("g6e.xlarge:1:us-east-1", False)
+    stack.saved.append(dict(name="train", mode="hold", hold_end={"kind": "duration", "hours": 8}, candidates=[candidate]))
+    # Mode, end, matching, tags, groups, schedule; then type, count, region, AZ and another.
+    result = run(["edit", "train"], [""] * 6 + [""] * 5 + ["yes"])
+
+    assert "Hold end [8h]: " in result.output
+    assert stack.saved[0]["hold_end"] == {"kind": "duration", "hours": 8}
