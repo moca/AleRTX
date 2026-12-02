@@ -1282,3 +1282,21 @@ def test_add_reports_activity_after_removal_window(world: World, settings_lambda
     assert prompt.exit_code == 2 and "Supply --yes" in prompt.output
     reason = "still has pending work" if lost_reply else world.reservations()[0]["CapacityReservationId"]
     assert reason in prompt.output and "was removed less than" not in prompt.output
+
+
+@pytest.mark.parametrize("lost_reply", [True, False], ids=["lost-create", "failed-state-check"])
+def test_rm_warns_when_a_hold_probe_may_already_bill(
+    world: World, settings_lambda: SettingsLambda, lost_reply: bool,
+) -> None:
+    assert alertx("request", "add", "--name", "train", "--mode", "hold", "--ends", "1h",
+                  "--candidate", "g5.xlarge:1:us-east-1").exit_code == 0
+    if lost_reply:
+        world.faults.reply_lost("CreateCapacityReservation", cycles=[0])
+    else:
+        world.faults.report_state("CreateCapacityReservation", ["pending"], cycles=[0])
+        world.faults.error("DescribeReservationState", "InternalError", cycles=[0])
+    world.run_cycle()
+    result = CliRunner().invoke(main, ["request", "rm", "train"], input="\n")
+    assert "AWS may already bill" in result.output
+    assert "alertx status" in result.output and "Remove the Request and keep the Hold? [y/N]" in result.output
+    assert result.exit_code != 0

@@ -622,13 +622,20 @@ def rm(stack: str | None, name: str, yes: bool, op_id: uuid.UUID | None, based_o
 
     session, found, alias, version, before = read_named(stack, name, based_on)
 
-    holds = asked(session, found, alias, "release", name=name, preview=True)["holds"]
+    preview = asked(session, found, alias, "release", name=name, preview=True)
+    holds = preview["holds"]
+    pending = preview.get("pending_hold_probes", [])
     prompt = f"Remove {summary(before, 0)}?"
     if holds:
         for hold in holds:
             click.echo(f"{hold['reservation']}: {capacity(hold)}, Hold end: {hold['end'] or 'open-ended'}")
         click.echo(f"AWS bills it until it ends. Removing the Request does not end it. To end it: alertx release {name}")
-        prompt = "Remove the Request and keep the Hold?"
+    for work in pending:
+        detail = work.get("reservation") or "a Probe to settle"
+        click.echo(f"AWS may already bill a reservation for {name} ({work['candidate']}: {detail}). "
+                   "A Cycle can still save it as a Hold. Check `alertx status` after removal and release any Hold.")
+    if holds or pending:
+        prompt = f"{summary(before, 0)}\nRemove the Request and keep the Hold?"
     if not yes:
         click.confirm(prompt, abort=True)
     sent = str(op_id or uuid.uuid4())
