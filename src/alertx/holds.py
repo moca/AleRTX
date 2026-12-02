@@ -259,7 +259,8 @@ def release(dynamodb: Any, document: Document, event: dict[str, Any], now: datet
     config = _config(document.requests)
     described = [_described(aws, g, key, hold, deadline, now, config) for g, key, hold in holds]
     if event.get("preview") is True:
-        return {"holds": described, **document.said()}
+        pending = [work for g in found for work in pending_work(g, hold_probes_only=True)]
+        return {"holds": described, "pending_hold_probes": pending, **document.said()}
     if expected is not None and [hold.reservation_id for _, _, hold in holds] != [expected]:
         return {"holds": described, "changed": True}  # since the operator confirmed it
     if len(holds) != 1:

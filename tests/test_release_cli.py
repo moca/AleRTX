@@ -237,11 +237,18 @@ def test_a_budget_that_runs_out_after_the_cancel_hands_the_release_to_the_next_c
     assert started.exit_code == 0, started.output
     assert started.output.endswith("Release started; the next Cycle verifies it and emails you.\n")
     assert world.alerts() == []
+    args = ["request", "rm", "training"]
+    removing = CliRunner().invoke(main, args, input="\n")
+    assert reservation in removing.output and "Hold end: open-ended" in removing.output
+    assert "Remove the Request and keep the Hold? [y/N]" in removing.output
     world.run_cycle()  # at the release's time, within the Lease it took
     [ended] = world.alerts()
     assert ended.kind == "hold_ended" and "you released it with alertx release" in ended.message
     assert states(world) == {reservation: "cancelled"}
     assert cancels == [reservation]
+    after = CliRunner().invoke(main, args, input="\n")
+    assert after.output.startswith("Remove training  hold") and "keep the Hold" not in after.output
+
 
 
 NEARLY_EXHAUSTED = RETURN_SECONDS + RELEASE_CLEANUP_SECONDS + CALL_SECONDS - 0.5

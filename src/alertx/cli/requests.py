@@ -5,7 +5,8 @@ the stack's account only; it never writes the config table itself. It checks a R
 the same validator first, for fast feedback; the Lambda's check, with the Cycle's time zone
 database, is the one that counts.
 Exit 2: the settings Lambda (or the CLI's own check) refused, with the reasons: an invalid
-Request, a name already used, or a document it can't read. Exit 1: anything else went wrong,
+Request, a name already used, a document it can't read, or a lookup input (a type with no
+offering, a reservation it can't copy). Exit 1: anything else went wrong,
 or whether an add was saved is unknown: the same command with its ``--op-id`` settles that.
 """
 
@@ -45,6 +46,14 @@ class Refused(click.ClickException):
 
     def format_message(self) -> str:
         return "Refused:\n" + "\n".join(f"  {e}" for e in self.errors)
+
+
+class LookupRefused(Refused):
+    """An input the lookup refused, such as a type with no offering: no Request was refused,
+    so only its reasons, still with exit 2."""
+
+    def format_message(self) -> str:
+        return "\n".join(self.errors)
 
 
 @click.group()
@@ -100,6 +109,8 @@ def invoke(
         raise Refused([f"The Requests changed since you read them (now v{answer['version']}). "
                        "Run the command again to apply your change to the current Requests."])
     if isinstance(answer.get("errors"), list):
+        if op == "lookup":
+            raise LookupRefused([str(e) for e in answer["errors"]])
         raise Refused([str(e) for e in answer["errors"]])
     if answer.get("unknown") is True:
         basis = f" --based-on {fields['based_on']}" if op in ("edit", "rm", "restore") else ""
@@ -160,7 +171,7 @@ def add(
             checked = check(raw)
             review_groups(session, found, checked, guided=True)
             questions.offer_increases(session, increases)  # the Request passed: groups too
-            click.echo(summary(checked, 0))
+            click.echo(summary(checked, 0, guided=True))
             if click.prompt("Save this Request? Type yes to save", default="no") != "yes":
                 return
             token = op_id or uuid.uuid4()
@@ -361,7 +372,7 @@ def ls(stack: str | None, as_json: bool) -> None:
         click.echo("\n".join(lines) or "No Requests. Add one with: alertx request add")
 
 
-def summary(raw: Any, index: int) -> str:
+def summary(raw: Any, index: int, *, guided: bool = False) -> str:
     """The document's Request ``index`` as one line: name, mode, Hold end, matching, schedule
     and its Candidates in order; or, for one the Cycle skips, its name and the reasons."""
     checked = validate_request(raw)
@@ -385,11 +396,13 @@ def summary(raw: Any, index: int) -> str:
             words.append(f"groups {', '.join(groups)}")
     if (when := checked.get("search_schedule")) is not None:
         words.append(f"searches {','.join(when['days'])} {','.join(when['slots'])} {when['timezone']}")
+    # The guided preview of a Notify Request leaves out the copied tags: it asks nothing about them.
+    hidden = {"tags"} if guided and checked["mode"] == "notify" else set()
     shown = []
     for number, c in enumerate(checked["candidates"], 1):
         where = ",".join(c.get("availability_zone_ids") or []) or "any AZ"
         partial = ", partial" if c["partial"] else ""
-        attributes = ", ".join(f"{key}={c[key]}" for key in REFERENCE_FIELDS if key in c)
+        attributes = ", ".join(f"{key}={c[key]}" for key in REFERENCE_FIELDS if key in c and key not in hidden)
         if attributes:
             partial += ", " + attributes
         shown.append(f"{number}. {c['instance_type']} × {c['instance_count']} {c['region']}, {where}{partial}")
@@ -618,17 +631,49 @@ def edit(stack: str | None, name: str, mode: str | None, ends: str | None, match
 @click.option("--based-on", type=click.IntRange(min=1), help="Version shown by an uncertain removal.")
 def rm(stack: str | None, name: str, yes: bool, op_id: uuid.UUID | None, based_on: int | None) -> None:
     """Remove a Request. Its Hold keeps running."""
+    # holds imports requests, so load its preview helpers when rm runs.
+    from .holds import asked, capacity, owned_by
+
     session, found, alias, version, before = read_named(stack, name, based_on)
+
+    try:
+        preview = asked(session, found, alias, "release", name=name, preview=True)
+    except click.ClickException:
+        preview = {}
+        lookup_failed = True
+        click.echo(f"Could not check for Holds: AWS may still bill a Hold of {name}. Check with `alertx status`.")
+    else:
+        lookup_failed = False
+        if "pending_hold_probes" not in preview:
+            click.echo("This stack runs an older version: run `alertx deploy` to also check Probes that may still make a Hold.")
+    holds = preview.get("holds", [])
+    pending = preview.get("pending_hold_probes", [])
+    prompt = f"Remove {summary(before, 0)}?"
+    if holds:
+        for hold in holds:
+            label = hold["reservation"] if len(holds) == 1 else f"alertx release --reservation {hold['reservation']}"
+            click.echo(f"{owned_by(hold)}: {capacity(hold)}, Hold end: {hold['end'] or 'open-ended'}  {label}")
+        if len(holds) == 1:
+            click.echo(f"AWS bills it until it ends. Removing the Request does not end it. To end it: alertx release {name}")
+        else:
+            click.echo("AWS bills each Hold until it ends. Removing the Request does not end these Holds.")
+    for work in pending:
+        detail = work.get("reservation") or "a Probe to settle"
+        click.echo(f"AWS may already bill a reservation for {name} ({work['candidate']}: {detail}). "
+                   "A Cycle can still save it as a Hold. Check `alertx status` after removal and release any Hold.")
+    if holds or pending or lookup_failed:
+        prompt = f"{summary(before, 0)}\nRemove the Request and keep the Hold?"
     if not yes:
-        click.confirm(f"Remove {summary(before, 0)}?", abort=True)
+        click.confirm(prompt, abort=True)
     sent = str(op_id or uuid.uuid4())
     answer = invoke(session, found, alias, "rm", sent, based_on=version, name=name)
     click.echo(f"Removed {name} (v{answer['version']}).")
     if answer.get("pending"):
         click.echo("Pending work still completes.")
+    previewed = {hold["reservation"] for hold in holds}
     for hold in answer.get("holds", []):
-        click.echo(f"{hold['reservation']}: The Hold keeps running until {hold['end']}. "
-                   f"To end it now: `alertx release {name}`")
+        if hold["reservation"] not in previewed:
+            click.echo(f"A Hold keeps running. To end it: alertx release --reservation {hold['reservation']}")
     change_email(answer, sent, version)
 
 

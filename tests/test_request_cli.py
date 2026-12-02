@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import subprocess
 import sys
 from datetime import timedelta
@@ -588,6 +589,27 @@ def test_candidate_edit_flags_take_effect_from_next_cycle(settings_lambda: Setti
                          "--remove-candidate": ["g5.xlarge"]}[flags[0]]
 
 
+def test_rm_without_a_hold_keeps_the_usual_confirmation(settings_lambda: SettingsLambda) -> None:
+    assert alertx("request", "add", "--name", "train", "--candidate", "g5.xlarge:1:us-east-1").exit_code == 0
+    result = CliRunner().invoke(main, ["request", "rm", "train"], input="no\n")
+    assert result.output == "Remove train  notify  1. g5.xlarge × 1 us-east-1, any AZ? [y/N]: no\nAborted!\n"
+
+
+def test_rm_warns_before_confirmation_and_defaults_to_keeping_the_request(world: World, settings_lambda: SettingsLambda) -> None:
+    assert alertx("request", "add", "--name", "train", "--mode", "hold", "--ends", "1h",
+                  "--candidate", "g5.xlarge:1:us-east-1").exit_code == 0
+    world.run_cycle()
+    [hold] = json.loads(alertx("status", "--json").output)["holds"]
+    result = CliRunner().invoke(main, ["request", "rm", "train"], input="\n")
+    warning, prompt, _ = result.output.partition("Remove the Request and keep the Hold? [y/N]")
+    assert prompt, result.output
+    for detail in (hold["reservation"], "g5.xlarge × 1", "us-east-1", hold["end"],
+                   "AWS bills it until it ends. Removing the Request does not end it", "alertx release train"):
+        assert detail in warning
+    assert result.exit_code != 0
+    assert [r["name"] for r in json.loads(alertx("request", "ls", "--json").output)] == ["train"]
+
+
 def test_rm_keeps_live_hold_and_add_warns_before_a_second_hold(world: World, settings_lambda: SettingsLambda) -> None:
     args = ("request", "add", "--name", "train", "--mode", "hold", "--ends", "1h",
             "--candidate", "g5.xlarge:1:us-east-1")
@@ -596,7 +618,12 @@ def test_rm_keeps_live_hold_and_add_warns_before_a_second_hold(world: World, set
     [reservation] = world.reservations()
     reservation_id = reservation["CapacityReservationId"]
     removed = alertx("request", "rm", "train", "--yes")
-    assert reservation_id in removed.output and "alertx release train" in removed.output
+    removal_warning, removed_line, _ = removed.output.partition("Removed train")
+    assert removed.exit_code == 0 and removed_line, removed.output
+    assert removed.output.count(reservation_id) == 1
+    assert reservation_id in removal_warning and "alertx release train" in removal_warning
+    assert "AWS bills it until it ends. Removing the Request does not end it" in removal_warning
+    assert "[y/N]" not in removal_warning
     assert reservation_id in alertx("request", "ls").output
     assert world.reservations()[0]["State"] == "active"
     declined = alertx(*args)
@@ -608,7 +635,11 @@ def test_rm_keeps_live_hold_and_add_warns_before_a_second_hold(world: World, set
     world.run_cycle()
     assert len(world.ec2_calls_of("CreateCapacityReservation")) == 2
 
-    assert alertx("request", "rm", "train", "--yes").exit_code == 0
+    multiple = alertx("request", "rm", "train", "--yes")
+    assert multiple.exit_code == 0 and "earlier train (removed, Request id 1)" in multiple.output
+    for held in world.reservations():
+        assert f"alertx release --reservation {held['CapacityReservationId']}" in multiple.output
+        assert multiple.output.count(held["CapacityReservationId"]) == 1
     warning = alertx(*args)
     assert warning.exit_code != 0
     for held in world.reservations():
@@ -715,9 +746,9 @@ def test_interactive_add_shows_quota_and_saves_on_yes(settings_lambda: SettingsL
     from alertx.cli import questions
 
     monkeypatch.setattr(questions, "interactive", lambda: True, raising=False)
-    result = CliRunner().invoke(main, ["request", "add"], input="training\n\n\n\n\n\n\n\n\n\nyes\n\n")
+    result = CliRunner().invoke(main, ["request", "add"], input="training\n\n\n\n\n\n\n\n\nyes\n\n")
     assert result.exit_code == 0, result.output
-    for phrase in ("Instance count", "Quota", "Request totals", "Worst-case daily cost", "Add another Request?"):
+    for phrase in ("Instance count", "Quota", "Request totals", "Cost formula", "Add another Request?"):
         assert phrase in result.output
     assert "training" in alertx("request", "ls").output
 
@@ -918,7 +949,7 @@ def test_guided_add_asks_for_groups_one_per_prompt_checks_them_and_saves(
 
     monkeypatch.setattr(questions, "interactive", lambda: True)
     capacity_group("pool")
-    answers = ["train", "hold", "8h", "", "", "",  # name, mode, end, matching, partial, tags
+    answers = ["train", "hold", "8h", "", "",  # name, mode, end, matching, no tags
                "aws-pool", "pool", "pool", "",  # groups: refused, kept, twice, done
                "", "", "yes", ""]  # schedule, no quota filing, save, no other Request
     result = CliRunner().invoke(main, ["request", "add", "--candidate", "g5.xlarge:1:us-east-1"],
@@ -936,7 +967,7 @@ def test_guided_add_with_a_group_no_candidate_region_has_is_refused(
     from alertx.cli import questions
 
     monkeypatch.setattr(questions, "interactive", lambda: True)
-    answers = ["train", "hold", "8h", "", "", "", "pool", "", "", "", "yes", ""]
+    answers = ["train", "hold", "8h", "", "", "pool", "", "", "", "yes", ""]
     result = CliRunner().invoke(main, ["request", "add", "--candidate", "g5.xlarge:1:us-east-1"],
                                 input="\n".join(answers) + "\n")
 
@@ -1148,7 +1179,7 @@ def test_a_guided_add_with_a_quota_shortfall_and_a_missing_group_files_nothing(
         return made
 
     monkeypatch.setattr(boto3, "Session", session)
-    answers = ["train", "hold", "8h", "", "", "", "pool", "", "", "yes", "yes", ""]  # ...file: yes, save: yes
+    answers = ["train", "hold", "8h", "", "", "pool", "", "", "yes", "yes", ""]  # ...file: yes, save: yes
     result = CliRunner().invoke(main, ["request", "add", "--candidate", "g5.xlarge:1:us-east-1"],
                                 input="\n".join(answers) + "\n")
 
@@ -1257,3 +1288,131 @@ def test_add_reports_activity_after_removal_window(world: World, settings_lambda
     assert prompt.exit_code == 2 and "Supply --yes" in prompt.output
     reason = "still has pending work" if lost_reply else world.reservations()[0]["CapacityReservationId"]
     assert reason in prompt.output and "was removed less than" not in prompt.output
+
+
+def test_a_guided_add_shows_a_settings_lambda_refusal_as_its_message_only(
+    world: World, settings_lambda: SettingsLambda, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from alertx.cli import questions
+
+    monkeypatch.setattr(questions, "interactive", lambda: True)
+    answers = ["train", "", "", "zz9.xlarge", "", ""]  # name, notify, schedule; a type with no offering
+    result = CliRunner().invoke(main, ["request", "add"], input="\n".join(answers) + "\n")
+
+    assert "\nzz9.xlarge has no offering in us-east-1. Choose another type or region.\n" in result.output
+    assert "failed" not in result.output and "arn:aws:lambda" not in result.output
+    assert result.output.count(questions.Question.TYPE.label) == 2  # asked again
+
+
+def test_a_lookup_refusal_exits_2_with_its_message_only(world: World, settings_lambda: SettingsLambda) -> None:
+    managed = boto3.client("ec2").create_capacity_reservation(  # AleRTX's own: not a reference
+        InstanceType="g5.xlarge", InstancePlatform="Linux/UNIX", AvailabilityZoneId="use1-az1", InstanceCount=1,
+        TagSpecifications=[{"ResourceType": "capacity-reservation", "Tags": [{"Key": "ManagedBy", "Value": "AleRTX"}]}],
+    )["CapacityReservation"]["CapacityReservationId"]
+    args = ["--name", "train", "--candidate", "g5.xlarge:1:us-east-1", "--like", managed, "--yes"]
+    result = CliRunner().invoke(main, ["request", "add", *args])
+
+    assert result.exit_code == 2, result.output
+    assert result.output == "Error: Reference must be an active or pending reservation you own, created outside AleRTX\n"
+
+
+@pytest.mark.parametrize(("failure", "error", "message"), [
+    ({"errorMessage": "boom"}, "Unhandled", "failed (Unhandled): "),
+    ({"api": 1, "ok": False, "error": "boom"}, None, "failed: boom"),
+])
+def test_a_guided_add_keeps_the_arn_and_failed_for_a_settings_lambda_failure(
+    world: World, settings_lambda: SettingsLambda, monkeypatch: pytest.MonkeyPatch,
+    failure: dict[str, Any], error: str | None, message: str,
+) -> None:
+    from alertx.cli import questions
+
+    def answer(event: dict[str, Any], context: Any) -> Any:
+        lookup = event["op"] == "lookup"
+        settings_lambda.function_error = error if lookup else None
+        return failure if lookup else settings.handler(event, context)
+
+    monkeypatch.setattr(questions, "interactive", lambda: True)
+    settings_lambda.answer = answer
+    result = CliRunner().invoke(main, ["request", "add"], input="train\n\n\ng5.xlarge\n\n\n")
+
+    assert re.search(r"The settings Lambda arn:aws:lambda:\S+ " + re.escape(message), result.output), result.output
+
+
+@pytest.mark.parametrize("lost_reply", [True, False], ids=["lost-create", "failed-state-check"])
+def test_rm_warns_when_a_hold_probe_may_already_bill(
+    world: World, settings_lambda: SettingsLambda, lost_reply: bool,
+) -> None:
+    assert alertx("request", "add", "--name", "train", "--mode", "hold", "--ends", "1h",
+                  "--candidate", "g5.xlarge:1:us-east-1").exit_code == 0
+    if lost_reply:
+        world.faults.reply_lost("CreateCapacityReservation", cycles=[0])
+    else:
+        world.faults.report_state("CreateCapacityReservation", ["pending"], cycles=[0])
+        world.faults.error("DescribeReservationState", "InternalError", cycles=[0])
+    world.run_cycle()
+    result = CliRunner().invoke(main, ["request", "rm", "train"], input="\n")
+    assert "AWS may already bill" in result.output
+    assert "alertx status" in result.output and "Remove the Request and keep the Hold? [y/N]" in result.output
+    assert result.exit_code != 0
+    assert [r["name"] for r in json.loads(alertx("request", "ls", "--json").output)] == ["train"]
+    removed = alertx("request", "rm", "train", "--yes")
+    warning, confirmation, _ = removed.output.partition("Removed train")
+    assert removed.exit_code == 0 and confirmation
+    assert "AWS may already bill" in warning and "alertx status" in warning and "[y/N]" not in warning
+
+
+@pytest.mark.parametrize("confirmed", ["interactive", "flag"])
+@pytest.mark.parametrize("failure", ["refused", "FunctionError"])
+def test_rm_allows_confirmation_when_the_hold_lookup_fails(
+    world: World, settings_lambda: SettingsLambda, confirmed: str, failure: str,
+) -> None:
+    assert alertx("request", "add", "--name", "train", "--mode", "hold", "--ends", "1h",
+                  "--candidate", "g5.xlarge:1:us-east-1").exit_code == 0
+    world.run_cycle()
+    [hold] = json.loads(alertx("status", "--json").output)["holds"]
+
+    def unavailable(event: dict[str, Any], context: Any) -> dict[str, Any]:
+        settings_lambda.function_error = None
+        if event["op"] == "release" and event["preview"]:
+            if failure == "FunctionError":
+                settings_lambda.function_error = "Unhandled"
+                return {"errorMessage": "lookup timed out"}
+            return {"api": 1, "ok": False, "errors": ["Release not started: lookup timed out"]}
+        return settings.handler(event, context)
+
+    settings_lambda.answer = unavailable
+    args = ["request", "rm", "train"]
+    warning = "Could not check for Holds: AWS may still bill a Hold of train. Check with `alertx status`."
+    declined = CliRunner().invoke(main, args, input="\n")
+    assert warning in declined.output and "Remove the Request and keep the Hold? [y/N]" in declined.output
+    assert declined.exit_code != 0 and "Release not started" not in declined.output
+    result = CliRunner().invoke(main, args + (["--yes"] if confirmed == "flag" else []), input="yes\n")
+    assert result.exit_code == 0 and warning in result.output.partition("Removed train")[0]
+    assert "Removed train" in result.output and "Release not started" not in result.output
+    assert f"A Hold keeps running. To end it: alertx release --reservation {hold['reservation']}" in result.output.split("Removed train")[1]
+    assert ("[y/N]" in result.output) == (confirmed == "interactive")
+
+
+@pytest.mark.parametrize("has_hold", [False, True], ids=["notify", "with-hold"])
+def test_rm_with_an_older_settings_lambda(world: World, settings_lambda: SettingsLambda, has_hold: bool) -> None:
+    flags = ("--mode", "hold", "--ends", "1h") if has_hold else ()
+    assert alertx("request", "add", "--name", "train", "--candidate", "g5.xlarge:1:us-east-1", *flags).exit_code == 0
+    if has_hold:
+        world.run_cycle()
+
+    def older(event: dict[str, Any], context: Any) -> dict[str, Any]:
+        answer = settings.handler(event, context)
+        if event["op"] == "release" and event["preview"]:
+            answer.pop("pending_hold_probes")
+        return answer
+
+    settings_lambda.answer = older
+    result = CliRunner().invoke(main, ["request", "rm", "train"], input="no\n")
+    notice = "This stack runs an older version: run `alertx deploy` to also check Probes that may still make a Hold."
+    assert result.exit_code == 1
+    if has_hold:
+        before, prompt, _ = result.output.partition("Remove the Request and keep the Hold? [y/N]")
+        assert prompt and before.splitlines().count(notice) == 1
+        assert world.reservations()[0]["CapacityReservationId"] in before and "Could not check" not in before
+    else:
+        assert result.output == notice + "\nRemove train  notify  1. g5.xlarge × 1 us-east-1, any AZ? [y/N]: no\nAborted!\n"

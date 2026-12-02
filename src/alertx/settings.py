@@ -144,7 +144,7 @@ def handler(event: Any, context: Any, now: datetime | None = None) -> dict[str, 
         return reply
     except Stale as stale:
         return {"api": API, "ok": False, "stale": True, "version": stale.version}
-    except (Refused, holds.Refused) as refused:
+    except (Refused, holds.Refused, status.Refused) as refused:
         return {"api": API, "ok": False, "errors": refused.errors}
     except Unknown as unknown:
         return {"api": API, "ok": False, "unknown": True, "op_id": unknown.op_id, "error": str(unknown)}
