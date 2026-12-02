@@ -259,8 +259,17 @@ def deploy_lock(s3: Any, bucket: str, name: str, arn: str, started: datetime | N
         ) from exc
     try:
         yield
-    finally:
+    except BaseException:
         s3.delete_object(Bucket=bucket, Key=key)
+        raise
+    try:
+        s3.delete_object(Bucket=bucket, Key=key)
+    except (ClientError, BotoCoreError) as exc:
+        raise LockNotReleased(f"The deploy lock s3://{bucket}/{key} was not released ({exc}).") from exc
+
+
+class LockNotReleased(click.ClickException):
+    """The deploy lock's release failed after the block it guarded succeeded."""
 
 
 def exists(s3: Any, bucket: str, key: str) -> bool:

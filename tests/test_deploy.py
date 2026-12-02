@@ -18,6 +18,7 @@ from emulator import Emulator
 from alertx.aws_faults import FaultLayer
 from alertx.cli import bucket as storage
 from alertx.cli import main
+from alertx.cli import questions
 from alertx.cli import terraform
 from alertx.cli.stacks import records
 
@@ -995,16 +996,18 @@ def test_a_deploy_whose_bucket_name_s3_keeps_releasing_creates_nothing(
 
 
 def pending_alert_email(
-    monkeypatch: pytest.MonkeyPatch, *endpoints: str, faults: FaultLayer | None = None
+    monkeypatch: pytest.MonkeyPatch, *endpoints: str, faults: FaultLayer | None = None, terminal: bool = True
 ) -> list[dict[str, Any]]:
     """The stack's topic with unconfirmed email subscriptions (default: ops@example.org), as
     earlier applies left them, named by the fake apply's output; and the Subscribe calls the
-    CLI makes from now on; ``faults``, if given, scripts the CLI's sessions at cycle 0."""
+    CLI makes from now on; ``faults``, if given, scripts the CLI's sessions at cycle 0;
+    ``terminal``: whether stdin is a terminal."""
     sns = boto3.client("sns")
     topic = sns.create_topic(Name="alertx-alerts")["TopicArn"]
     for endpoint in endpoints or ("ops@example.org",):
         sns.subscribe(TopicArn=topic, Protocol="email", Endpoint=endpoint)
     monkeypatch.setenv("FAKE_TOPIC_ARN", topic)
+    monkeypatch.setattr(questions, "interactive", lambda: terminal)
     subscribes: list[dict[str, Any]] = []
     made = boto3.Session
     if faults:
@@ -1028,26 +1031,83 @@ def confirmed(response: dict[str, Any]) -> None:
             s["SubscriptionArn"] = f"{s['TopicArn']}:0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b"
 
 
+def applied(log: Path) -> bool:
+    """Whether the fake terraform has applied yet."""
+    return log.exists() and "apply " in log.read_text()
+
+
 INTERACTIVE = "\n".join(["", "", "y", *[""] * 5, "y"]) + "\n"  # name, region, identity, settings, apply
 
 
 UNCONFIRMED = ("Alert email: not confirmed. AWS does not deliver Alerts to this address until you click Confirm subscription "
                "in the email from AWS Notifications. To send it again: alertx deploy")
+RESEND = "If ops@example.org is still not confirmed after the apply, send the confirmation email again? [Y/n]"
 
 
-def test_an_interactive_deploy_offers_to_send_the_confirmation_again_and_yes_subscribes_once(
+def test_yes_before_the_apply_sends_the_confirmation_again_if_still_pending_after_it(
     log: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     subscribes = pending_alert_email(monkeypatch)
-    answers = ["", "", "y", *[""] * 5, "y", "Y"]  # name, region, identity, settings, apply, resend
+    real, asked = click.confirm, []
 
-    result = CliRunner().invoke(main, ["deploy", "--alert-email", "ops@example.org"], input="\n".join(answers) + "\n")
+    def before_the_apply(text: str, **kwargs: Any) -> bool:
+        asked.append((text, applied(log)))
+        return bool(real(text, **kwargs))
+
+    monkeypatch.setattr(click, "confirm", before_the_apply)
+    result = CliRunner().invoke(main, ["deploy", "--alert-email", "ops@example.org"], input=INTERACTIVE + "Y\n")
 
     assert result.exit_code == 0, result.output
-    assert UNCONFIRMED + "\n" in result.output
-    assert "Send the confirmation email again? [Y/n]: Y\n" in result.output
+    assert asked == [(RESEND.removesuffix(" [Y/n]"), False)]
+    assert RESEND + ": Y\n" in result.output
     assert [(s["Protocol"], s["Endpoint"]) for s in subscribes] == [("email", "ops@example.org")]
     assert subscribes[0]["TopicArn"].endswith(":alertx-alerts")
+    assert UNCONFIRMED + "\n" in result.output
+    assert "Confirmation email sent again to ops@example.org.\n" in result.output
+
+
+def test_the_resend_goes_to_the_address_this_deploy_applies_not_an_old_pending_one(
+    log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pending_alert_email(monkeypatch, "old@example.org", "ops@example.org")
+    assert CliRunner().invoke(main, ["deploy", "--yes", "--alert-email", "old@example.org"]).exit_code == 0
+    subscribes = pending_alert_email(monkeypatch)  # the same topic, its subscriptions as they are
+
+    result = CliRunner().invoke(main, ["deploy", "--alert-email", "ops@example.org"], input=INTERACTIVE + "Y\n")
+
+    assert result.exit_code == 0, result.output
+    assert [(s["Protocol"], s["Endpoint"]) for s in subscribes] == [("email", "ops@example.org")]
+
+
+def test_yes_sends_nothing_if_the_address_was_confirmed_by_the_time_of_the_apply(
+    log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    subscribes = pending_alert_email(monkeypatch, faults=(faults := FaultLayer()))
+    faults.edit_response("ListSubscriptionsByTopic", lambda r: confirmed(r) if applied(log) else None, cycles=[0])
+
+    result = CliRunner().invoke(main, ["deploy", "--alert-email", "ops@example.org"], input=INTERACTIVE + "Y\n")
+
+    assert result.exit_code == 0, result.output
+    assert RESEND + ": Y\n" in result.output
+    assert subscribes == []
+    assert "Alert email: ops@example.org is confirmed now: the confirmation email was not sent again.\n" in result.output
+    assert "Alert email: not confirmed" not in result.output
+
+
+def test_a_failed_read_after_the_apply_sends_nothing_and_says_which_check_failed(
+    log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    subscribes = pending_alert_email(monkeypatch, faults=(faults := FaultLayer()))
+    faults.error("ListSubscriptionsByTopic", "AuthorizationError", cycles=[0], when=lambda _: applied(log))
+
+    result = CliRunner().invoke(main, ["deploy", "--alert-email", "ops@example.org"], input=INTERACTIVE + "Y\n")
+
+    assert result.exit_code == 0, result.output
+    assert subscribes == []
+    assert "Alert email: unknown (AuthorizationError: Scripted by the fault layer.)\n" in result.output
+    assert ("The confirmation email was not sent again: the subscriptions of the alert topic could not be read "
+            "after the apply.\n") in result.output
+    assert "run: alertx request add\n" in result.output
 
 
 def test_deploy_with_yes_warns_of_an_unconfirmed_alert_email_and_sends_nothing(
@@ -1059,7 +1119,18 @@ def test_deploy_with_yes_warns_of_an_unconfirmed_alert_email_and_sends_nothing(
 
     assert result.exit_code == 0, result.output
     assert UNCONFIRMED + "\n" in result.output
-    assert "Send the confirmation email again?" not in result.output
+    assert "send the confirmation email again?" not in result.output
+    assert subscribes == []
+
+
+def test_without_a_terminal_deploy_does_not_ask_and_sends_nothing(log: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    subscribes = pending_alert_email(monkeypatch, terminal=False)
+
+    result = CliRunner().invoke(main, ["deploy", "--alert-email", "ops@example.org"], input=INTERACTIVE + "Y\n")
+
+    assert result.exit_code == 0, result.output
+    assert UNCONFIRMED + "\n" in result.output
+    assert "send the confirmation email again?" not in result.output
     assert subscribes == []
 
 
@@ -1068,7 +1139,19 @@ def test_an_interactive_deploy_declined_sends_nothing(log: Path, monkeypatch: py
     result = CliRunner().invoke(main, ["deploy", "--alert-email", "ops@example.org"], input=INTERACTIVE + "n\n")
 
     assert result.exit_code == 0, result.output
-    assert "Send the confirmation email again? [Y/n]: n\n" in result.output
+    assert RESEND + ": n\n" in result.output
+    assert UNCONFIRMED + "\n" in result.output
+    assert subscribes == []
+
+
+def test_the_end_of_input_at_the_resend_question_declines_it(log: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    subscribes = pending_alert_email(monkeypatch)
+
+    result = CliRunner().invoke(main, ["deploy", "--alert-email", "ops@example.org"], input=INTERACTIVE)
+
+    assert result.exit_code == 0, result.output
+    assert RESEND + ": \n" in result.output
+    assert log.read_text().count("apply ") == 1  # the apply still goes ahead
     assert subscribes == []
 
 
@@ -1080,24 +1163,11 @@ def test_deploy_says_nothing_of_a_confirmed_alert_email(log: Path, monkeypatch: 
 
     assert result.exit_code == 0, result.output
     assert "Alert email" not in result.output
-    assert "Send the confirmation email again?" not in result.output
+    assert "send the confirmation email again?" not in result.output
     assert subscribes == []
 
 
-def test_a_resend_goes_only_to_the_configured_address_not_an_old_pending_one(
-    log: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    subscribes = pending_alert_email(monkeypatch, "old@example.org", "ops@example.org")
-    answers = ["", "", "y", *[""] * 5, "y", "Y"]
-
-    result = CliRunner().invoke(main, ["deploy", "--alert-email", "ops@example.org"], input="\n".join(answers) + "\n")
-
-    assert result.exit_code == 0, result.output
-    assert [(s["Protocol"], s["Endpoint"]) for s in subscribes] == [("email", "ops@example.org")]
-    assert "Confirmation email sent again to ops@example.org.\n" in result.output
-
-
-def test_a_first_deploy_says_the_confirmation_email_was_sent_and_offers_no_resend(
+def test_a_first_deploy_says_the_confirmation_email_was_sent_and_asks_nothing(
     log: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     subscribes = pending_alert_email(monkeypatch)  # as the apply leaves it
@@ -1108,17 +1178,7 @@ def test_a_first_deploy_says_the_confirmation_email_was_sent_and_offers_no_resen
 
     assert result.exit_code == 0, result.output
     assert "Alert email: AWS sent the confirmation email to ops@example.org.\n" in result.output
-    assert "Send the confirmation email again?" not in result.output
-    assert subscribes == []
-
-
-def test_the_end_of_input_at_the_resend_offer_declines_it(log: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    subscribes = pending_alert_email(monkeypatch)
-
-    result = CliRunner().invoke(main, ["deploy", "--alert-email", "ops@example.org"], input=INTERACTIVE)
-
-    assert result.exit_code == 0, result.output
-    assert "Send the confirmation email again? [Y/n]: \n" in result.output
+    assert "send the confirmation email again?" not in result.output
     assert subscribes == []
 
 
@@ -1134,7 +1194,46 @@ def test_a_failed_resend_is_said_and_the_deploy_succeeds(log: Path, monkeypatch:
     assert subscribes != [] and "run: alertx request add\n" in result.output
 
 
-def test_a_denied_read_during_deploy_says_unknown_and_the_deploy_succeeds(
+def test_a_lock_release_failure_after_the_resend_says_it_was_sent_and_names_the_lock(
+    log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    subscribes = pending_alert_email(monkeypatch, faults=(faults := FaultLayer()))
+    faults.error("DeleteObject", "AccessDenied", cycles=[0], when=lambda params: params["Key"] == "alertx/deploy.lock")
+
+    result = CliRunner().invoke(main, ["deploy", "--alert-email", "ops@example.org"], input=INTERACTIVE + "Y\n")
+
+    assert result.exit_code == 1, result.output
+    assert [s["Endpoint"] for s in subscribes] == ["ops@example.org"]
+    assert "Confirmation email sent again to ops@example.org.\n" in result.output
+    assert "not sent again" not in result.output
+    [record] = records().values()
+    assert (f"Error: The deploy lock s3://{record['bucket']}/alertx/deploy.lock was not released (An error occurred "
+            "(AccessDenied) when calling the DeleteObject operation: Scripted by the fault layer.). The apply "
+            "succeeded. If no deploy is running, remove the lock.\n") in result.output
+
+
+def test_a_teardown_started_while_the_question_is_open_stops_the_apply_and_sends_nothing(
+    log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    subscribes = pending_alert_email(monkeypatch)
+    assert CliRunner().invoke(main, ["deploy", "--yes", "--alert-email", "ops@example.org"]).exit_code == 0
+    real = click.confirm
+
+    def teardown_meanwhile(text: str, **kwargs: Any) -> bool:
+        [record] = records().values()
+        boto3.client("s3").put_object(Bucket=record["bucket"], Key="alertx/teardown.lock", Body=b"{}")
+        return bool(real(text, **kwargs))
+
+    monkeypatch.setattr(click, "confirm", teardown_meanwhile)
+    result = CliRunner().invoke(main, ["deploy", "--alert-email", "ops@example.org"], input=INTERACTIVE + "Y\n")
+
+    assert result.exit_code == 1, result.output
+    assert "A teardown of stack alertx is in progress" in result.output
+    assert log.read_text().count("apply ") == 1  # only the first deploy's
+    assert subscribes == []
+
+
+def test_a_denied_read_during_deploy_says_unknown_asks_nothing_and_the_deploy_succeeds(
     log: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     subscribes = pending_alert_email(monkeypatch, faults=(faults := FaultLayer()))
@@ -1144,7 +1243,7 @@ def test_a_denied_read_during_deploy_says_unknown_and_the_deploy_succeeds(
 
     assert result.exit_code == 0, result.output
     assert "Alert email: unknown (AuthorizationError: Scripted by the fault layer.)\n" in result.output
-    assert "Send the confirmation email again?" not in result.output
+    assert "send the confirmation email again?" not in result.output
     assert subscribes == []
 
 
@@ -1163,8 +1262,7 @@ def test_a_failed_identity_read_after_the_apply_does_not_fail_the_deploy(
 ) -> None:
     pending_alert_email(monkeypatch, faults=(faults := FaultLayer()))
     faults.edit_response("ListSubscriptionsByTopic", confirmed, cycles=[0])
-    faults.error("GetCallerIdentity", "ExpiredToken", cycles=[0],
-                 when=lambda _: log.exists() and "apply " in log.read_text())
+    faults.error("GetCallerIdentity", "ExpiredToken", cycles=[0], when=lambda _: applied(log))
 
     result = CliRunner().invoke(main, ["deploy", "--yes", "--alert-email", "ops@example.org"])
 
@@ -1176,8 +1274,7 @@ def test_a_failed_identity_read_after_the_apply_gives_the_bare_deploy_command(
     log: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pending_alert_email(monkeypatch, faults=(faults := FaultLayer()))
-    faults.error("GetCallerIdentity", "ExpiredToken", cycles=[0],
-                 when=lambda _: log.exists() and "apply " in log.read_text())
+    faults.error("GetCallerIdentity", "ExpiredToken", cycles=[0], when=lambda _: applied(log))
 
     result = CliRunner().invoke(main, ["deploy", "--yes", "--alert-email", "ops@example.org"])
 
@@ -1185,73 +1282,11 @@ def test_a_failed_identity_read_after_the_apply_gives_the_bare_deploy_command(
     assert UNCONFIRMED + "\n" in result.output
 
 
-def test_a_resend_after_another_deploy_changed_the_address_meanwhile_sends_nothing(
-    log: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    subscribes = pending_alert_email(monkeypatch, "ops@example.org", "current@example.org")
-    real = click.confirm
-
-    def other_deploy_meanwhile(text: str, **kwargs: Any) -> bool:
-        if text.startswith("Send the confirmation email again?"):  # the first deploy's prompt is open
-            other = CliRunner().invoke(main, ["deploy", "--yes", "--alert-email", "current@example.org"])
-            assert other.exit_code == 0, other.output
-            return True
-        return bool(real(text, **kwargs))
-
-    monkeypatch.setattr(click, "confirm", other_deploy_meanwhile)
-    result = CliRunner().invoke(main, ["deploy", "--alert-email", "ops@example.org"], input=INTERACTIVE)
-
-    assert result.exit_code == 0, result.output
-    assert subscribes == []
-    assert ("The confirmation email was not sent again: another deploy has since changed the alert email to "
-            "current@example.org. To send it again: alertx deploy\n") in result.output
-
-
-def test_a_resend_after_another_deploy_kept_the_address_meanwhile_sends_it(
-    log: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    subscribes = pending_alert_email(monkeypatch)
-    real = click.confirm
-
-    def other_deploy_meanwhile(text: str, **kwargs: Any) -> bool:
-        if text.startswith("Send the confirmation email again?"):
-            other = CliRunner().invoke(main, ["deploy", "--yes", "--alert-email", "ops@example.org"])
-            assert other.exit_code == 0, other.output
-            return True
-        return bool(real(text, **kwargs))
-
-    monkeypatch.setattr(click, "confirm", other_deploy_meanwhile)
-    result = CliRunner().invoke(main, ["deploy", "--alert-email", "ops@example.org"], input=INTERACTIVE)
-
-    assert result.exit_code == 0, result.output
-    assert [(s["Protocol"], s["Endpoint"]) for s in subscribes] == [("email", "ops@example.org")]
-
-
-def test_a_resend_while_another_deploy_holds_the_lock_sends_nothing(log: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    subscribes = pending_alert_email(monkeypatch)
-    real = click.confirm
-
-    def locked_meanwhile(text: str, **kwargs: Any) -> bool:
-        if text.startswith("Send the confirmation email again?"):
-            [record] = records().values()
-            boto3.client("s3").put_object(Bucket=record["bucket"], Key="alertx/deploy.lock", Body=b"{}")
-            return True
-        return bool(real(text, **kwargs))
-
-    monkeypatch.setattr(click, "confirm", locked_meanwhile)
-    result = CliRunner().invoke(main, ["deploy", "--alert-email", "ops@example.org"], input=INTERACTIVE)
-
-    assert result.exit_code == 0, result.output
-    assert subscribes == []
-    assert "The confirmation email was not sent again: Deploy in progress." in result.output
-
-
 MISSING = ("Alert email: ops@example.org is not subscribed to the alert topic, so no Alert reaches it. "
            "To subscribe it again: alertx deploy")
-SUBSCRIBE = "Subscribe ops@example.org to the alert topic? AWS sends a confirmation email. [Y/n]"
 
 
-def test_an_interactive_deploy_offers_to_subscribe_a_missing_alert_email_and_yes_subscribes_once(
+def test_yes_before_the_apply_subscribes_a_missing_alert_email_once(
     log: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     subscribes = pending_alert_email(monkeypatch, "other@example.org")  # AWS deleted ops@ after 48 hours
@@ -1259,8 +1294,8 @@ def test_an_interactive_deploy_offers_to_subscribe_a_missing_alert_email_and_yes
     result = CliRunner().invoke(main, ["deploy", "--alert-email", "ops@example.org"], input=INTERACTIVE + "Y\n")
 
     assert result.exit_code == 0, result.output
+    assert RESEND + ": Y\n" in result.output
     assert MISSING + "\n" in result.output
-    assert SUBSCRIBE + ": Y\n" in result.output
     assert [(s["Protocol"], s["Endpoint"]) for s in subscribes] == [("email", "ops@example.org")]
     assert subscribes[0]["TopicArn"].endswith(":alertx-alerts")
     assert "Subscribed ops@example.org to the alert topic: AWS sent the confirmation email.\n" in result.output
@@ -1275,7 +1310,7 @@ def test_deploy_with_yes_warns_of_a_missing_alert_email_and_subscribes_nothing(
 
     assert result.exit_code == 0, result.output
     assert MISSING + "\n" in result.output
-    assert "Subscribe ops@example.org" not in result.output
+    assert "send the confirmation email again?" not in result.output
     assert subscribes == []
 
 
@@ -1288,7 +1323,7 @@ def test_an_interactive_deploy_declining_to_subscribe_a_missing_alert_email_subs
 
     assert result.exit_code == 0, result.output
     assert MISSING + "\n" in result.output
-    assert SUBSCRIBE + ": n\n" in result.output
+    assert RESEND + ": n\n" in result.output
     assert subscribes == []
 
 

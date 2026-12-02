@@ -3,7 +3,7 @@
 import json
 import subprocess
 import uuid
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from importlib.metadata import version
 from typing import Any
@@ -12,7 +12,7 @@ import boto3
 import click
 from botocore.exceptions import BotoCoreError, ClientError
 
-from . import alert_email, backup, bucket, stacks, terraform
+from . import alert_email, backup, bucket, questions, stacks, terraform
 from .teardown import teardown_command
 from .holds import release, status
 from .requests import request
@@ -176,28 +176,39 @@ def _deploy(
                 raise click.Abort()
         elif not yes:
             confirm("Apply this plan?")
-        with staged.applying():
-            bucket.write(s3, storage, key, settings)
-            outputs = terraform.outputs(
-                staged.root,
-                (
-                    "config_table_name",
-                    "state_table_name",
-                    "alert_topic_arn",
-                    "function_name",
-                    "settings_function_name",
-                    "settings_alias_arn",
-                ),
-            )
-            record = replace(
-                stack,
-                last_deploy=datetime.now(UTC).isoformat(),
-                outputs=outputs,
-                alertx_version=current,
-            ).to_json()
-            bucket.write(s3, storage, f"{name}/stack.json", record)
-            stacks.save(record)
-    _check_alert_email(session, replace(stack, outputs=outputs), settings.get("alert_email"), yes, subscribing)
+        configured = settings.get("alert_email") or None
+        resend = (not yes and not subscribing and configured is not None and questions.interactive()
+                  and _ask_resend(session, stack, configured))
+        sent: Resent | None = None
+        try:
+            with staged.applying():
+                bucket.write(s3, storage, key, settings)
+                outputs = terraform.outputs(
+                    staged.root,
+                    (
+                        "config_table_name",
+                        "state_table_name",
+                        "alert_topic_arn",
+                        "function_name",
+                        "settings_function_name",
+                        "settings_alias_arn",
+                    ),
+                )
+                record = replace(
+                    stack,
+                    last_deploy=datetime.now(UTC).isoformat(),
+                    outputs=outputs,
+                    alertx_version=current,
+                ).to_json()
+                bucket.write(s3, storage, f"{name}/stack.json", record)
+                stacks.save(record)
+                if resend and configured:  # under the same lock, for the address this deploy applied
+                    sent = _resend(session, replace(stack, outputs=outputs), configured)
+        except bucket.LockNotReleased as exc:
+            _report_alert_email(session, replace(stack, outputs=outputs), configured, subscribing, sent)
+            raise click.ClickException(
+                f"{exc.message} The apply succeeded. If no deploy is running, remove the lock.") from exc
+    _report_alert_email(session, replace(stack, outputs=outputs), configured, subscribing, sent)
     click.echo(
         "Confirm the SNS email subscription: open the link in the email from AWS Notifications, then click "
         "Confirm subscription on the page; the page then says 'Subscription confirmed!'.\n"
@@ -205,63 +216,69 @@ def _deploy(
     )
 
 
-def _check_alert_email(session: Any, stack: stacks.Stack, configured: str | None, yes: bool,
-                       subscribing: bool) -> None:
-    """After a successful apply: warn while the configured alert email is unconfirmed or
-    missing, as SNS delivers no Alert to it meanwhile, and offer to subscribe it, which sends
-    its confirmation email (not with --yes). SNS deletes an unconfirmed subscription after 48
-    hours, and Terraform need not re-create it: deploy subscribes it itself. An apply that
-    just subscribed it has just sent one: no offer then. A failed read or Subscribe, or the
-    end of input at the offer, is said, never raised: the apply succeeded."""
+OFFERED = ("pending", "missing")
+"""The alert email states that deploy offers to subscribe: SNS sends a confirmation email."""
+
+
+@dataclass(frozen=True)
+class Resent:
+    """What the re-send under the deploy lock found and did, apart from the lock's release."""
+    email: alert_email.AlertEmail
+    """The configured address's state, read under the lock after the apply."""
+    result: str
+    """The line that says what was sent, or why nothing was."""
+
+
+def _ask_resend(session: Any, stack: stacks.Stack, configured: str) -> bool:
+    """With the plan confirmation, before the apply: if the address this deploy applies is
+    pending or missing, ask whether to send its confirmation email again after the apply. SNS
+    deletes an unconfirmed subscription after 48 hours, and Terraform need not re-create it.
+    The end of input declines."""
+    if alert_email.read(session, stack, configured).state not in OFFERED:
+        return False
+    try:
+        return click.confirm(f"If {configured} is still not confirmed after the apply, send the confirmation "
+                             "email again?", default=True)
+    except click.Abort:  # the end of input: this question is optional, so it declines
+        click.echo()
+        return False
+
+
+def _resend(session: Any, stack: stacks.Stack, configured: str) -> Resent:
+    """Under the deploy lock, after the apply: read the topic's subscriptions once, and if
+    ``configured`` is still pending or missing, subscribe it once. Never raises: the apply
+    succeeded."""
+    email = alert_email.read(session, stack, configured)
+    if email.state == "unknown":
+        return Resent(email, "The confirmation email was not sent again: the subscriptions of the alert topic "
+                             "could not be read after the apply.")
+    if email.state not in OFFERED:
+        return Resent(email, f"Alert email: {configured} is confirmed now: the confirmation email was not sent again.")
+    try:
+        alert_email.resend(session, stack, email)
+    except (BotoCoreError, ClientError) as exc:
+        not_sent = "The alert email was not subscribed" if email.state == "missing" else \
+            "The confirmation email was not sent again"
+        return Resent(email, f"{not_sent}: {exc}")
+    if email.state == "missing":
+        return Resent(email, f"Subscribed {configured} to the alert topic: AWS sent the confirmation email.")
+    return Resent(email, f"Confirmation email sent again to {configured}.")
+
+
+def _report_alert_email(session: Any, stack: stacks.Stack, configured: str | None, subscribing: bool,
+                        sent: Resent | None) -> None:
+    """After the apply: warn while the configured alert email is unconfirmed or missing, as SNS
+    delivers no Alert to it meanwhile, then say what the re-send did. An apply that just
+    subscribed it has just sent the confirmation email. A failed read is said, never raised."""
     if subscribing and configured:
         click.echo(f"Alert email: AWS sent the confirmation email to {configured}.")
         return
-    email = alert_email.read(session, stack, configured)
-    if email.line("alertx deploy") is None:
-        return  # nothing to say: no need of the --stack hint
-    line = email.line(f"alertx deploy{stacks.selector(stack.account, stack.name)}")
-    click.secho(line, bold=email.state in OFFERED)
-    if email.state not in OFFERED or yes:
-        return
-    missing = email.state == "missing"
-    not_sent = "The alert email was not subscribed" if missing else "The confirmation email was not sent again"
-    question = (f"Subscribe {email.email} to the alert topic? AWS sends a confirmation email." if missing
-                else "Send the confirmation email again?")
-    try:
-        again = click.confirm(question, default=True)
-    except click.Abort:  # the end of input: this prompt is optional, so it declines
-        click.echo()
-        again = False
-    if not again:
-        return
-    # The prompt waited on the user, outside the deploy lock: another deploy may have changed
-    # the address since. Under the lock, re-read the applied settings and their state first.
-    s3 = session.client("s3", region_name=stack.region)
-    try:
-        with bucket.deploy_lock(s3, stack.bucket, stack.name, stack.arn):
-            current = bucket.read(s3, stack.bucket, f"{stack.name}/terraform.tfvars.json").get("alert_email")
-            if current != email.email:
-                click.echo(f"{not_sent}: another deploy has since changed the alert "
-                           f"email to {current or 'none'}. To {'subscribe it' if missing else 'send it again'}: "
-                           f"alertx deploy{stacks.selector(stack.account, stack.name)}")
-                return
-            email = alert_email.read(session, stack, current)
-            if email.state not in OFFERED:
-                click.echo(f"{not_sent}: {current} is no longer {'missing' if missing else 'pending'} "
-                           f"({email.state}{f': {email.reason}' if email.reason else ''}).")
-                return
-            alert_email.resend(session, stack, email)
-    except (BotoCoreError, ClientError, click.ClickException) as exc:
-        click.echo(f"{not_sent}: {exc.format_message() if isinstance(exc, click.ClickException) else exc}")
-        return
-    if email.state == "missing":
-        click.echo(f"Subscribed {email.email} to the alert topic: AWS sent the confirmation email.")
-    else:
-        click.echo(f"Confirmation email sent again to {email.email}.")
-
-
-OFFERED = ("pending", "missing")
-"""The alert email states that deploy offers to subscribe: SNS sends a confirmation email."""
+    email = sent.email if sent else alert_email.read(session, stack, configured)
+    if email.line("alertx deploy") is not None:  # only then the --stack hint
+        click.secho(email.line(f"alertx deploy{stacks.selector(stack.account, stack.name)}"),
+                    bold=email.state in OFFERED)
+    if sent:
+        click.echo(sent.result)
 
 
 main.add_command(request)
