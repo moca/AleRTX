@@ -71,22 +71,33 @@ Do not remove the bucket with `alertx teardown`. It finds tables, Lambdas and re
 alertx deploy
 ```
 
-It asks for the stack name and the home region (where the stack runs; by default, your login's region). It shows who you are logged in as, and asks you to confirm. Then it asks for the stack settings, with their defaults. For example:
+It asks for the stack name and the home region (where the stack runs; by default, your login's region). It shows who you are logged in as, and asks you to confirm. Then it asks for the stack settings, with their defaults. Above each question, it prints a short explanation. For example:
 
 ```text
+A name for this AleRTX stack: up to 32 letters, digits and hyphens, starting with a letter. The names of its AWS resources start with it.
 Stack name [alertx]:
+The AWS region where the stack runs, for example us-east-1. Requests can search other regions too.
 Home region [us-east-1]:
 Account 123456789012
 ARN arn:aws:sts::123456789012:assumed-role/Admin/you
 Region us-east-1
 Deploy with this identity? (y, yes, n, no) [n]: y
+Where AleRTX sends Alerts, for example ops@example.com. AWS first emails you a link: open it, then click Confirm subscription.
 Alert email: you@example.com
+How often AleRTX checks AWS for capacity: every 1 to 60 minutes.
 Probe frequency (minutes) [5]:
+After a Notify Probe finds capacity, how many minutes AleRTX waits before it probes that Candidate again.
 Notify cooldown (minutes) [30]:
+A Hold is a reservation that you pay for. If no instance uses it, AleRTX reminds you after this many minutes.
 Unused-Hold reminder delay (minutes) [60]:
+Then it repeats the reminder this often, while no instance uses the Hold.
 Unused-Hold reminder repeat (hours) [6.0]:
+Your own tags, as JSON. They go on the stack's AWS resources and on every Capacity Reservation (ODCR) that AleRTX creates, unless a Hold has its own tag with the same key.
+Example: {"team": "ml-platform", "cost-center": "1234"}. Use {} for none. Select workloads on Hold tags, never on these.
 Extra tags (JSON) [{}]:
 ```
+
+With `--yes`, or for a value you give as a flag, it prints no explanation.
 
 Next, it prints the settings as JSON, shows the Terraform plan, and asks `Apply this plan?`. Until you answer yes, it changes only its [state bucket](#the-state-bucket) and the stack record in it. If the plan deletes or replaces anything, you must type `yes` in full. At the end, it prints:
 

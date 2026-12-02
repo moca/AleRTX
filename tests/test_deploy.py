@@ -17,6 +17,7 @@ from emulator import Emulator
 from alertx.cli import bucket as storage
 from alertx.cli import main
 from alertx.cli import terraform
+from alertx.cli.settings import EXTRA_TAGS_EXAMPLE, HELP, LABELS, extra_tags_errors
 from alertx.cli.stacks import records
 
 
@@ -1037,3 +1038,42 @@ def test_a_first_deploy_with_no_default_region_and_yes_names_the_flag(
     assert "--home-region" in result.output and "AWS_REGION" in result.output
     assert "malformed" not in result.output
     assert not boto3.client("s3", region_name="us-east-1").list_buckets()["Buckets"]
+
+
+def test_an_interactive_deploy_explains_each_question_once_just_above_it(
+    emulator: Emulator, log: Path
+) -> None:
+    answers = ["", "", "yes", "owner@example.org", "", "", "", "", "", "yes"]
+    result = CliRunner().invoke(main, ["deploy"], input="\n".join(answers) + "\n")
+
+    assert result.exit_code == 0, result.output
+    for key, label in LABELS.items():
+        lines = HELP[key]
+        assert lines and all(result.output.count(line) == 1 for line in lines), (key, result.output)
+        assert "\n".join(lines) + "\n" + label in result.output, (key, result.output)
+
+
+def test_yes_and_flag_given_values_print_no_help(emulator: Emulator, log: Path) -> None:
+    result = CliRunner().invoke(main, ["deploy", "--yes", "--alert-email", "ops@example.org"])
+    assert result.exit_code == 0, result.output
+    assert not [line for lines in HELP.values() for line in lines if line in result.output]
+
+    flags = ["--name", "alertx", "--home-region", "us-east-1", "--alert-email", "ops@example.org"]
+    answers = ["yes", "", "", "", "", "", "yes"]
+    result = CliRunner().invoke(main, ["deploy", *flags], input="\n".join(answers) + "\n")
+    assert result.exit_code == 0, result.output
+    for key in ("name", "home_region", "alert_email"):
+        assert HELP[key][0] not in result.output
+    assert HELP["probe_frequency_minutes"][0] in result.output
+
+
+def test_the_extra_tags_example_in_the_help_is_tags_deploy_accepts() -> None:
+    assert f"Example: {EXTRA_TAGS_EXAMPLE}." in HELP["extra_tags"][1]
+    example = json.loads(EXTRA_TAGS_EXAMPLE)
+    assert example and extra_tags_errors(example) == []
+
+
+def test_the_deploy_page_quotes_each_help_line_above_its_question() -> None:
+    page = (Path(__file__).resolve().parents[1] / "docs/deploy.md").read_text()
+    for key, label in LABELS.items():
+        assert "\n".join(HELP[key]) + "\n" + label in page, key
