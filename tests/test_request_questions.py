@@ -1087,6 +1087,18 @@ def test_a_guided_edit_of_partial_candidates_keeps_their_answers_as_defaults(mon
     assert stack.saved[0]["candidates"] == [first, second]
 
 
+def test_a_guided_edit_keeps_the_partial_answer_of_a_one_instance_candidate(monkeypatch: pytest.MonkeyPatch) -> None:
+    stack = StackSession(monkeypatch)
+    stack.free = 100
+    single = request_fields.candidate("g5.xlarge:1:us-east-1", True)
+    stack.saved.append(dict(name="train", mode="notify", candidates=[single]))
+    # Mode, a new schedule; then type, count, region, AZ and another, all left as they are.
+    result = run(["edit", "train"], ["", "MON-FRI 09:00-18:00 Europe/Paris", "", "", "", "", "", "yes"])
+
+    assert "partial capacity" not in result.output
+    assert stack.saved[0]["candidates"] == [single]
+
+
 HOLD_START = ["train", "hold", "open", ""]  # name, mode, Hold end (no default: typed), matching
 CANDIDATE_DEFAULTS = ["", "", "", "", "", "", "yes", ""]  # schedule, type, count, region, AZ, another; save; no other
 

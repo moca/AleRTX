@@ -417,7 +417,9 @@ def collect(
 
     options = values.get("candidates") or ()
     existing = old.get("candidates", [])
-    answered = False  # the last partial answer: the default for a new Candidate
+    # The last explicit partial answer, not the previous Candidate's saved value: the default
+    # for a later new Candidate, so a one-instance Candidate in between does not reset it.
+    last_partial_answer = False
     while True:
         index = len(raw["candidates"])
         before = existing[index] if index < len(existing) else {}
@@ -484,11 +486,14 @@ def collect(
             item["availability_zone_ids"] = Question.ZONES.prompt(shown, default=",".join(zones) or None, value_proc=offered_ids)
         if not supplied and values.get("partial") is None:
             # One instance is all or nothing whatever partial says: ask only when it can matter.
+            # An edit keeps a one-instance Candidate's stored value, since nobody was asked.
             if item["instance_count"] > 1:
                 Question.PARTIAL.explain(shown, mode)
-                answered = item["partial"] = Question.PARTIAL.confirm(shown, default=before.get("partial", answered))
+                last_partial_answer = item["partial"] = Question.PARTIAL.confirm(
+                    shown, default=before.get("partial", last_partial_answer)
+                )
             else:
-                item["partial"] = False
+                item["partial"] = bool(before.get("partial", False))
         description = totals(reading["facts"], item["instance_count"])
         click.echo(f"Candidate {index+1}: {description}")
         retained = {} if item.get("like") else before.copy()
