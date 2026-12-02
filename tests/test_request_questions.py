@@ -1346,11 +1346,13 @@ def test_a_guided_hold_add_saves_the_end_typed_after_an_empty_answer(
     assert stack.saved[0]["hold_end"] == end
 
 
-def test_the_hold_end_help_says_what_open_bills(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_hold_end_help_says_billing_lasts_until_the_reservation_ends(monkeypatch: pytest.MonkeyPatch) -> None:
     help = explanation(questions.Question.END)
 
     assert len(help.splitlines()) <= 2
-    assert "AWS bills it until then" in help and "open bills until you run alertx release" in help
+    assert "AWS bills it until then" not in help
+    assert "AWS bills until the reservation ends: a timed Hold can bill up to about one hour after this time." in help
+    assert "open bills until you run alertx release and the cancel succeeds." in help
 
 
 def test_a_guided_edit_keeps_the_hold_end_as_its_default(monkeypatch: pytest.MonkeyPatch) -> None:

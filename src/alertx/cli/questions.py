@@ -142,9 +142,10 @@ class Question(Enum):
     )
     END = (
         "ends", "Hold end",
-        "When the Hold ends. AWS bills it until then. Type a duration (for example 8h), "
-        f"a date and time (for example {DEADLINE_EXAMPLE}), or open.\n"
-        "open bills until you run alertx release.",
+        "When the Hold ends. Type a duration (for example 8h), "
+        f"a future date and time with Z or an offset (for example {DEADLINE_EXAMPLE}), or open.\n"
+        "AWS bills until the reservation ends: a timed Hold can bill up to about one hour after this time. "
+        "open bills until you run alertx release and the cancel succeeds.",
     )
     MATCH = (
         "matching", "Instance matching",
