@@ -201,7 +201,7 @@ Instances already running keep the settings they launched with, until they are r
 
 A launch that names `CapacityReservationId` uses only that reservation. An open Hold does not change that, because open matching serves launches that name no reservation. AleRTX never grows or changes your reservation. So switch the launch once to a group. Editing a Request does not move a Hold that the Request already made into the group. So switch in this order ([configuration.md](configuration.md#groups)):
 
-1. Make the group ([above](#capacity-reservation-groups)) and add it to the Request: `alertx request edit training --group gpu-training`. A hold Request ends at its first Hold, so this helps only a Request that is still searching. If the Request already has a Hold, release it and check `alertx status` until it disappears from Holds. Then remove the Request and add it again with the group. See [Stop a Request](operating.md#stop-a-request).
+1. Make the group ([above](#capacity-reservation-groups)) and add it to the Request: `alertx request edit training --group gpu-training`. A hold Request ends at its first Hold, so this helps only a Request that is still searching. If the Request already has its Hold, put that Hold in the group by hand in step 2. Do not remove and add the Request while that Hold lives. The new Request searches again, and its first find makes a second billed Hold.
 2. Wait until `alertx status` shows that the Hold of the Request joined the group. Or put the reservation that the launch uses now in the group by hand:
    ```sh
    aws resource-groups group-resources --group=gpu-training --region us-east-1 \
@@ -209,6 +209,8 @@ A launch that names `CapacityReservationId` uses only that reservation. An open 
    ```
 3. Check that the group has it: `aws resource-groups list-group-resources --group=gpu-training --region us-east-1`.
 4. Only then change the launch to the ARN of the group. In a launch template, use `CapacityReservationSpecification.CapacityReservationTarget.CapacityReservationResourceGroupArn` in place of `CapacityReservationId`. In the other services, use the setting [above](#capacity-reservation-groups). If you switch before the group has a reservation, the launch goes to an empty group.
+
+After switching the launch, decide whether you still need the existing Hold. To release it, see [Stop a Request](operating.md#stop-a-request).
 
 Every Hold of a Request that names the group joins it. So the launch needs no further change when you add and remove Requests. A Karpenter term `id: cr-…` is the same case. Add a `tags:` term for the Hold tags of the Request next to it.
 

@@ -317,7 +317,7 @@ For a hold Request with a Hold, follow these steps in order. Removing the Reques
 2. Run `alertx status` until the reservation is no longer under Holds. Billing for the Hold has then ended.
 3. Run `alertx request rm <name>`.
 
-Do not add a Request with the same name while an old Hold is active. AWS can bill you for two Holds.
+Do not add a Request with the same name while an old Hold has not ended. AWS can bill you for two Holds.
 
 For timed Holds and other cases, see [Stop a Request](docs/operating.md#stop-a-request).
 
