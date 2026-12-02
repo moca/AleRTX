@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import boto3
+import click
 import pytest
 from botocore.exceptions import ClientError
 from botocore.stub import Stubber
@@ -1182,3 +1183,64 @@ def test_a_failed_identity_read_after_the_apply_gives_the_bare_deploy_command(
 
     assert result.exit_code == 0, result.output
     assert UNCONFIRMED + "\n" in result.output
+
+
+def test_a_resend_after_another_deploy_changed_the_address_meanwhile_sends_nothing(
+    log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    subscribes = pending_alert_email(monkeypatch, "ops@example.org", "current@example.org")
+    real = click.confirm
+
+    def other_deploy_meanwhile(text: str, **kwargs: Any) -> bool:
+        if text.startswith("Send the confirmation email again?"):  # the first deploy's prompt is open
+            other = CliRunner().invoke(main, ["deploy", "--yes", "--alert-email", "current@example.org"])
+            assert other.exit_code == 0, other.output
+            return True
+        return bool(real(text, **kwargs))
+
+    monkeypatch.setattr(click, "confirm", other_deploy_meanwhile)
+    result = CliRunner().invoke(main, ["deploy", "--alert-email", "ops@example.org"], input=INTERACTIVE)
+
+    assert result.exit_code == 0, result.output
+    assert subscribes == []
+    assert ("The confirmation email was not sent again: another deploy has since changed the alert email to "
+            "current@example.org. To send it again: alertx deploy\n") in result.output
+
+
+def test_a_resend_after_another_deploy_kept_the_address_meanwhile_sends_it(
+    log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    subscribes = pending_alert_email(monkeypatch)
+    real = click.confirm
+
+    def other_deploy_meanwhile(text: str, **kwargs: Any) -> bool:
+        if text.startswith("Send the confirmation email again?"):
+            other = CliRunner().invoke(main, ["deploy", "--yes", "--alert-email", "ops@example.org"])
+            assert other.exit_code == 0, other.output
+            return True
+        return bool(real(text, **kwargs))
+
+    monkeypatch.setattr(click, "confirm", other_deploy_meanwhile)
+    result = CliRunner().invoke(main, ["deploy", "--alert-email", "ops@example.org"], input=INTERACTIVE)
+
+    assert result.exit_code == 0, result.output
+    assert [(s["Protocol"], s["Endpoint"]) for s in subscribes] == [("email", "ops@example.org")]
+
+
+def test_a_resend_while_another_deploy_holds_the_lock_sends_nothing(log: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    subscribes = pending_alert_email(monkeypatch)
+    real = click.confirm
+
+    def locked_meanwhile(text: str, **kwargs: Any) -> bool:
+        if text.startswith("Send the confirmation email again?"):
+            [record] = records().values()
+            boto3.client("s3").put_object(Bucket=record["bucket"], Key="alertx/deploy.lock", Body=b"{}")
+            return True
+        return bool(real(text, **kwargs))
+
+    monkeypatch.setattr(click, "confirm", locked_meanwhile)
+    result = CliRunner().invoke(main, ["deploy", "--alert-email", "ops@example.org"], input=INTERACTIVE)
+
+    assert result.exit_code == 0, result.output
+    assert subscribes == []
+    assert "The confirmation email was not sent again: Deploy in progress." in result.output

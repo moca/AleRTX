@@ -229,10 +229,24 @@ def _check_alert_email(session: Any, stack: stacks.Stack, configured: str | None
         again = False
     if not again:
         return
+    # The prompt waited on the user, outside the deploy lock: another deploy may have changed
+    # the address since. Under the lock, re-read the applied settings and their state first.
+    s3 = session.client("s3", region_name=stack.region)
     try:
-        alert_email.resend(session, stack, email)
-    except (BotoCoreError, ClientError) as exc:
-        click.echo(f"The confirmation email was not sent again: {exc}")
+        with bucket.deploy_lock(s3, stack.bucket, stack.name, stack.arn):
+            current = bucket.read(s3, stack.bucket, f"{stack.name}/terraform.tfvars.json").get("alert_email")
+            if current != email.email:
+                click.echo(f"The confirmation email was not sent again: another deploy has since changed the alert "
+                           f"email to {current or 'none'}. To send it again: alertx deploy{stacks.selector(stack.account, stack.name)}")
+                return
+            email = alert_email.read(session, stack, current)
+            if email.state != "pending":
+                click.echo(f"The confirmation email was not sent again: {current} is no longer pending "
+                           f"({email.state}{f': {email.reason}' if email.reason else ''}).")
+                return
+            alert_email.resend(session, stack, email)
+    except (BotoCoreError, ClientError, click.ClickException) as exc:
+        click.echo(f"The confirmation email was not sent again: {exc.format_message() if isinstance(exc, click.ClickException) else exc}")
         return
     click.echo(f"Confirmation email sent again to {email.email}.")
 
