@@ -68,6 +68,7 @@ RECORD_TYPES: dict[str, tuple[tuple[type, ...], str]] = {
     "deployment_id": ((str, type(None)), "a string or null"),
     "outputs": ((dict,), "an object"),
     "alert_email": ((str, type(None)), "a string or null"),
+    "alert_email_deploy": ((str, type(None)), "a string or null"),
 }
 
 
@@ -87,7 +88,11 @@ class Stack:
     alert_email: str | None = None
     """The stack setting ``alert_email`` its last deploy applied, so that ``status`` needs no
     more than the record to find it; "": none configured; None: not recorded (a record from an
-    earlier version), so ``status`` reads the saved settings."""
+    earlier version). Only a fallback for the saved settings (``alert_email.configured``)."""
+    alert_email_deploy: str | None = None
+    """The ``last_deploy`` of the deploy that wrote ``alert_email``. An older CLI keeps both
+    fields it does not know but writes its own ``last_deploy``: then they differ, and
+    ``alert_email`` may be stale."""
     arn: str = ""
     exists: bool = True
     recorded: bool = True

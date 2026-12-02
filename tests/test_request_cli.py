@@ -87,6 +87,8 @@ def settings_lambda(world: World, monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
         ),
         alert_email="ops@example.org",
     ))
+    boto3.client("s3").put_object(Bucket=bucket, Key="alertx/terraform.tfvars.json",
+                                  Body=json.dumps({"alert_email": "ops@example.org"}).encode())
     routed = SettingsLambda()
     plain = boto3.Session
 

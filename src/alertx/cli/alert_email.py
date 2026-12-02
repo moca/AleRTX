@@ -11,14 +11,14 @@ lasts about 2 to 3 days. A Subscribe with the same topic, protocol and endpoint 
 confirmation email for a pending subscription.
 """
 
+import json
 import re
 from dataclasses import dataclass
 from typing import Any
 
-import click
 from botocore.exceptions import BotoCoreError, ClientError
 
-from . import bucket, stacks
+from . import stacks
 
 PROTOCOL = "email"
 PENDING = "PendingConfirmation"
@@ -68,23 +68,42 @@ def topic_arn(stack: stacks.Stack) -> str:
 
 
 def configured(session: Any, stack: stacks.Stack) -> tuple[str | None, str]:
-    """The stack's configured alert email, and why it is unknown if it is: from the stack
-    record, where each deploy since 2.1.1 writes it; for an older record, from the saved
-    settings (``<name>/terraform.tfvars.json``), which an operator login may not read."""
-    if stack.alert_email is not None:
-        return stack.alert_email or None, ""
+    """The stack's configured alert email, and why it is unknown if it is. The saved settings
+    (``<name>/terraform.tfvars.json``), which every deploy version writes, are the source. An
+    operator login may not read them: then the stack record's address, only if the deploy
+    that wrote it is the record's last one (``Stack.alert_email_deploy``)."""
     key = f"{stack.name}/terraform.tfvars.json"
+    where = f"the saved settings s3://{stack.bucket}/{key}"
     try:
-        saved = bucket.read_record(session.client("s3", region_name=stack.region), stack.bucket, key, stack.account)
-    except (BotoCoreError, ClientError, OSError, ValueError, click.ClickException) as exc:
-        saved = None
-        why = str(exc)
-    else:
-        why = "access denied"
-    if saved is None:
-        return None, f"the saved settings s3://{stack.bucket}/{key} could not be read ({why}); run alertx deploy"
-    email = saved.get("alert_email")
-    return (email if isinstance(email, str) else None), ""
+        body = session.client("s3", region_name=stack.region).get_object(
+            Bucket=stack.bucket, Key=key, ExpectedBucketOwner=stack.account)["Body"].read()
+    except ClientError as exc:
+        error = exc.response.get("Error", {})
+        missing = error.get("Code") in ("NoSuchKey", "NoSuchBucket")
+        why = "are missing" if missing else f"could not be read ({error.get('Code', 'error')})"
+        return _recorded(stack, f"{where} {why}; run alertx deploy")
+    except (BotoCoreError, OSError) as exc:
+        return _recorded(stack, f"{where} could not be read ({exc}); run alertx deploy")
+    try:
+        saved = json.loads(body)
+    except ValueError:
+        return _recorded(stack, f"{where} are not JSON; run alertx deploy")
+    if not isinstance(saved, dict):
+        return _recorded(stack, f"{where} are not a JSON object; run alertx deploy")
+    if "alert_email" not in saved:
+        return _recorded(stack, f"{where} have no alert_email; run alertx deploy")
+    email = saved["alert_email"]
+    if email is not None and not isinstance(email, str):
+        return _recorded(stack, f"{where} are invalid: alert_email is not a string; run alertx deploy")
+    return email or None, ""
+
+
+def _recorded(stack: stacks.Stack, why: str) -> tuple[str | None, str]:
+    """The stack record's address, if provably fresh; else unknown, for ``why``."""
+    if stack.alert_email is not None and stack.alert_email_deploy is not None and \
+            stack.alert_email_deploy == stack.last_deploy:
+        return stack.alert_email or None, ""
+    return None, why
 
 
 def unknown(reason: str, email: str | None = None) -> AlertEmail:
