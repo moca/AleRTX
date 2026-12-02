@@ -116,6 +116,8 @@ class DescribedHold(TypedDict):
     total: int | None
     used: int | None
     this_stack: bool | None
+    full_count: int | None
+    """A partial Hold of fewer than its Request's count: that count, which it may grow to; else None."""
     groups: list[DescribedGroup]
     """Its Request's Capacity Reservation groups, as the Hold's Request names them."""
     join_error: str
@@ -196,6 +198,8 @@ def _described(aws: Boto3Aws, generation: Generation, key: str, hold: Hold, dead
         "total": reading.total_instance_count if reading else None,
         "used": reading.total_instance_count - reading.available_instance_count if reading else None,
         "this_stack": reading.tags.get(STACK_TAG) == os.environ["ALERTX_STACK"] if reading else None,
+        "full_count": held.wanted if held.partial and held.wanted > (reading.total_instance_count if reading
+                                                                     else held.instance_count) else None,
         "groups": _groups(hold, reading, now), "join_error": hold.join_error,
     }
 
