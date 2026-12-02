@@ -21,7 +21,7 @@ AWS has no API that says "4 GPUs are free now". You must reserve them to know. A
 You need [uv](https://docs.astral.sh/uv/getting-started/installation/), [Terraform](https://developer.hashicorp.com/terraform/install) 1.10 or later, and an AWS login that can create IAM roles ([permissions](docs/admin-permissions.md)).
 
 ```sh
-uv tool install 'git+https://github.com/moca/AleRTX@v2.1.0'
+uv tool install 'git+https://github.com/moca/AleRTX@v2.1.1'
 ```
 
 1. **Deploy the stack.** The stack is the set of AWS resources that AleRTX uses in your account. It has two Lambdas. A schedule runs the Cycle Lambda. The CLI calls the settings Lambda. The stack also has two tables, an alert topic, an alarm and IAM roles. `alertx deploy` creates it with Terraform.

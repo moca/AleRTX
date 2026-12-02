@@ -457,7 +457,7 @@ def test_outputs_version_and_newer_record(emulator: Emulator, log: Path) -> None
     assert log.read_text().count("apply ") == 1
 
 
-def test_2_1_0_updates_a_0_1_0_stack_which_then_refuses_0_1_0(
+def test_2_1_1_updates_a_0_1_0_stack_which_then_refuses_0_1_0(
     emulator: Emulator, log: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runner = CliRunner()
@@ -470,12 +470,12 @@ def test_2_1_0_updates_a_0_1_0_stack_which_then_refuses_0_1_0(
 
     updated = runner.invoke(main, args)
     assert updated.exit_code == 0, updated.output
-    assert json.load(s3.get_object(**obj)["Body"])["alertx_version"] == "2.1.0"
+    assert json.load(s3.get_object(**obj)["Body"])["alertx_version"] == "2.1.1"
 
     monkeypatch.setattr("alertx.cli.version", lambda _: "0.1.0")
     refused = runner.invoke(main, args)
     assert refused.exit_code
-    assert "newer AleRTX 2.1.0; upgrade AleRTX 0.1.0" in refused.output
+    assert "newer AleRTX 2.1.1; upgrade AleRTX 0.1.0" in refused.output
     assert log.read_text().count("apply ") == 2
 
 

@@ -18,7 +18,7 @@ The AWS CLI and jq are optional. Only some manual commands in these docs use the
 Install the CLI from the release tag:
 
 ```sh
-uv tool install 'git+https://github.com/moca/AleRTX@v2.1.0'
+uv tool install 'git+https://github.com/moca/AleRTX@v2.1.1'
 alertx --version
 ```
 
