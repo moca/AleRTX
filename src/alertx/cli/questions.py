@@ -130,7 +130,6 @@ class Question(Enum):
     MODE = "mode", "Mode"
     END = "ends", "Hold end"
     MATCH = "matching", "Instance matching"
-    DEFAULT_PARTIAL = "partial", "Accept partial capacity by default?"
     KEEP_TAGS = "tags", "Keep these Hold tags?"
     TAGS = "tags", "Hold tag (k=v; blank to finish)"
     KEEP_GROUPS = "groups", "Keep these Capacity Reservation groups?"
@@ -279,11 +278,6 @@ def collect(
         raw["instance_match_criteria"] = ask(
             Question.MATCH, old.get("instance_match_criteria") or "open", ["open", "targeted"]
         )
-        if partial is None:
-            partial = Question.DEFAULT_PARTIAL.confirm(
-                default=bool(old.get("candidates")) and all(c.get("partial") for c in old["candidates"])
-            )
-
         given = values.get("tags")
         if given is None:
             given = tag_answers(old.get("tags"))
@@ -330,6 +324,7 @@ def collect(
 
     options = values.get("candidates") or ()
     existing = old.get("candidates", [])
+    answered = False  # the last partial answer: the default for a new Candidate
     while True:
         index = len(raw["candidates"])
         before = existing[index] if index < len(existing) else {}
@@ -395,7 +390,11 @@ def collect(
             click.echo(", ".join(f"{z} ({n})" for z, n in reading["zones"].items()))
             item["availability_zone_ids"] = Question.ZONES.prompt(default=",".join(zones) or None, value_proc=offered_ids)
         if not supplied and values.get("partial") is None:
-            item["partial"] = Question.PARTIAL.confirm(default=before.get("partial", bool(partial)))
+            # One instance is all or nothing whatever partial says: ask only when it can matter.
+            if item["instance_count"] > 1:
+                answered = item["partial"] = Question.PARTIAL.confirm(default=before.get("partial", answered))
+            else:
+                item["partial"] = False
         description = totals(reading["facts"], item["instance_count"])
         click.echo(f"Candidate {index+1}: {description}")
         retained = {} if item.get("like") else before.copy()

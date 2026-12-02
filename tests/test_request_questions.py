@@ -167,7 +167,7 @@ def test_edit_prefills_every_candidate_and_schedule(monkeypatch: pytest.MonkeyPa
         candidates=[request_fields.candidate("g5.xlarge:2:us-east-1:use1-az1", True)],
     )
     stack.saved.append(before)
-    result = run(["edit", "train"], ["", "", "", "", "", "", "", "", "3", "", "", "", "", "", "yes"])
+    result = run(["edit", "train"], ["", "", "", "", "", "", "", "3", "", "", "", "", "", "yes"])
     for shown in (
         "[hold]",
         "[8h]",
@@ -196,6 +196,7 @@ def test_request_field_flags_and_questions_have_parity(monkeypatch: pytest.Monke
             else {"candidates"}
         )
         fields.remove("candidate_tags")
+        fields.remove("partial")  # asked per Candidate: candidate.partial
         fields.add("candidate.tags")
         tags = {"tags", "untag", "clear_tags"} if command is requests.edit else {"tags"}
         groups = {"groups", "ungroup", "clear_groups"} if command is requests.edit else {"groups"}
@@ -243,7 +244,7 @@ def test_second_request_offers_previous_schedule_and_new_name(monkeypatch: pytes
     schedule = "MON 09:00-10:00 UTC"
     result = run(
         ["add", "--candidate", "g4dn.xlarge:1:us-east-1", "--schedule", schedule],
-        ["", "", "yes", "y", "", "", "", "", "", "", "", "", "", "yes", ""],
+        ["", "", "yes", "y", "", "", "", "", "", "", "", "", "yes", ""],
     )
     assert "[MON 09:00-10:00 UTC]" in result.output
     assert [r["name"] for r in stack.saved] == ["request-1", "request-2"]
@@ -296,7 +297,7 @@ def test_uncertain_interactive_save_prints_replayable_answers(monkeypatch: pytes
     result = CliRunner().invoke(
         main,
         ["request", "add", "--candidate", "g5.xlarge:2:us-east-1:partial"],
-        input="train\nhold\n8h\ntargeted\n\n\n\nMON 09:00-10:00 UTC\nyes\n",
+        input="train\nhold\n8h\ntargeted\n\n\nMON 09:00-10:00 UTC\nyes\n",
     )
     assert result.exit_code == 1
     [line] = [line for line in result.output.splitlines() if line.startswith("alertx request add ")]
@@ -386,7 +387,7 @@ def test_candidate_typo_then_unknown_type_retries(monkeypatch: pytest.MonkeyPatc
 def test_only_offered_zone_ids_can_be_selected(monkeypatch: pytest.MonkeyPatch) -> None:
     stack = StackSession(monkeypatch)
     stack.free = 100
-    result = run(["add"], ["train", "", "", "", "", "", "y", "use1-az2", "use1-az1", "", "", "yes", ""])
+    result = run(["add"], ["train", "", "", "", "", "", "y", "use1-az2", "use1-az1", "", "yes", ""])
     assert "use1-az1 (us-east-1b)" in result.output
     assert stack.saved[0]["candidates"][0]["availability_zone_ids"] == ["use1-az1"]
 
@@ -429,13 +430,12 @@ def test_all_field_prompts_are_registered(
         [
             "train",
             mode,
-            *([end, "", "", "", ""] if end else []),
+            *([end, "", "", ""] if end else []),
             when,
             "",
             "",
             "",
             *(["y", "use1-az1"] if specific else [""]),
-            "",
             "",
             "yes",
             "",
@@ -451,10 +451,10 @@ def test_all_field_prompts_are_registered(
         }[end]
         assert formula in result.output
     skipped = {questions.Question.LIKE, questions.Question.PLATFORM, questions.Question.TENANCY, questions.Question.GROUP, questions.Question.COPIED_TAGS, questions.Question.KEEP_COPIED_TAGS, questions.Question.KEEP_TAGS,
-               questions.Question.KEEP_GROUPS}
+               questions.Question.KEEP_GROUPS, questions.Question.PARTIAL}  # one instance: never partial
     if mode == "notify":
         skipped.update([
-            questions.Question.END, questions.Question.MATCH, questions.Question.DEFAULT_PARTIAL, questions.Question.TAGS,
+            questions.Question.END, questions.Question.MATCH, questions.Question.TAGS,
             questions.Question.GROUPS,
         ])
     if not specific:
@@ -474,7 +474,7 @@ def test_name_deadline_and_schedule_reprompt(monkeypatch: pytest.MonkeyPatch) ->
     )
     result = run(
         ["add", "--candidate", "g5.xlarge:1:us-east-1"],
-        ["request-1", "", "hold", "2001-01-01T00:00:00Z", "8h", "", "", "", "", "oops", "", "yes", ""],
+        ["request-1", "", "hold", "2001-01-01T00:00:00Z", "8h", "", "", "", "oops", "", "yes", ""],
     )
     assert "[request-2]" in result.output and "[TUE 09:00-10:00 UTC]" in result.output
     assert "Choose a future Hold deadline." in result.output
@@ -521,10 +521,10 @@ def test_second_candidate_questions_match_registry_on_add_and_edit(monkeypatch: 
             asked.append(label)
             return fn(label, *args, **kwargs)
         monkeypatch.setattr(click, method, record)
-    run(["add"], ["train", "", "", "", "", "", "", "", "y", "g5.xlarge", "", "", "", "", "", "yes", ""])
+    run(["add"], ["train", "", "", "", "", "", "", "y", "g5.xlarge", "", "", "", "", "yes", ""])
     assert asked.count(questions.Question.TYPE.label) == 2
     asked.clear()
-    run(["edit", "train"], ["", "", "", "2", "", "", "", "", "", "", "", "", "", "", "yes"])
+    run(["edit", "train"], ["", "", "", "2", "", "", "", "", "", "", "", "", "", "yes"])
     assert asked.count(questions.Question.TYPE.label) == 2 and questions.Question.NAME.label not in asked
 
 
@@ -748,8 +748,8 @@ def test_a_guided_edit_that_keeps_the_hold_tags_saves_the_exact_map(monkeypatch:
     item = request_fields.candidate("g5.xlarge:1:us-east-1", False)
     stack.saved.append(dict(name="train", mode="hold", hold_end={"kind": "open"}, instance_match_criteria="open",
                             tags=TRICKY, candidates=[item]))
-    # Mode, end, matching, partial, keep the tags, groups, schedule, type: defaults; count 2; then defaults.
-    result = run(["edit", "train"], ["", "", "", "", "", "", "", "", "2", "", "", "", "", "yes"])
+    # Mode, end, matching, keep the tags, groups, schedule, type: defaults; count 2; then defaults.
+    result = run(["edit", "train"], ["", "", "", "", "", "", "", "2", "", "", "", "", "yes"])
     assert "Hold tags: pool=gpu=a, b; owner=M  L; note=" in result.output
     assert stack.saved[0]["tags"] == TRICKY and stack.saved[0]["candidates"][0]["instance_count"] == 2
     run(["edit", "train", "--mode", "hold", "--partial", "--yes"], [])  # flags that don't name tags
@@ -761,9 +761,9 @@ def test_a_guided_edit_that_replaces_the_hold_tags_asks_for_each(monkeypatch: py
     stack.free = 100
     item = request_fields.candidate("g5.xlarge:1:us-east-1", False)
     stack.saved.append(dict(name="train", mode="hold", tags=TRICKY, candidates=[item]))
-    run(["edit", "train"], ["", "", "", "", "n", "team=infra", "", "", "", "", "", "", "", "", "", "yes"])
+    run(["edit", "train"], ["", "", "", "n", "team=infra", "", "", "", "", "", "", "", "", "yes"])
     assert stack.saved[0]["tags"] == {"team": "infra"}
-    run(["edit", "train"], ["", "", "", "", "n", "", "", "", "", "", "", "", "", "", "yes"])
+    run(["edit", "train"], ["", "", "", "n", "", "", "", "", "", "", "", "", "yes"])
     assert "tags" not in stack.saved[0]
 
 
@@ -1032,3 +1032,51 @@ def test_replacement_keeps_only_one_of_two_copies_of_the_same_reference(monkeypa
     result = run(["edit", "train", "--candidate", second, "--candidate", first, "--like", ref, "--yes"], [])
     assert result.output.count("no longer copies") == 1
     assert f"--like 2={ref}" in result.output
+
+
+@pytest.mark.parametrize("count,asked", [("1", 0), ("4", 1)])
+def test_the_owners_guided_hold_add_asks_about_partial_capacity_only_above_one_instance(
+    monkeypatch: pytest.MonkeyPatch, count: str, asked: int
+) -> None:
+    stack = StackSession(monkeypatch)
+    stack.free = 100
+    refusal = "g7e.xlarge has no offering in us-east-1. Choose another type or region."
+
+    def lookup(session: Any, found: Any, alias: str, op: str, *args: Any, **fields: Any) -> dict[str, Any]:
+        if fields.get("instance_type") == "g7e.xlarge":
+            raise click.ClickException(refusal)
+        return stack.invoke(session, found, alias, op, *args, **fields)
+
+    monkeypatch.setattr(requests, "invoke", lookup)
+    answers = [
+        "train", "hold", "", "",  # name, mode, Hold end, matching
+        "workload=training", "team=ml", "",  # two Hold tags
+        "",  # no group
+        "continuous",
+        "g7e.xlarge", count, "us-east-1",  # refused
+        "g7e.2xlarge", count, "us-east-1", "n",  # no AZ
+        *(["n"] if asked else []),
+        "n", "yes", "n",  # no other Candidate, save, no other Request
+    ]
+    result = run(["add"], answers)
+
+    assert refusal in result.output
+    assert result.output.count("partial capacity") == asked, result.output
+    assert stack.saved[0]["tags"] == {"workload": "training", "team": "ml"}
+    assert stack.saved[0]["candidates"] == [
+        dict(instance_type="g7e.2xlarge", instance_count=int(count), region="us-east-1", partial=False)
+    ]
+
+
+def test_a_guided_edit_of_partial_candidates_keeps_their_answers_as_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    stack = StackSession(monkeypatch)
+    stack.free = 100
+    first, second = (request_fields.candidate(c, partial) for c, partial in
+                     [("g5.xlarge:2:us-east-1", True), ("g6.xlarge:4:us-east-1", False)])
+    stack.saved.append(dict(name="train", mode="hold", candidates=[first, second]))
+    # Mode, end, matching, tags, groups, schedule; then type, count, region, AZ, partial and another, twice.
+    result = run(["edit", "train"], [""] * 6 + [""] * 12 + ["yes"])
+
+    assert result.output.count("Accept partial capacity for this Candidate? [Y/n]") == 1
+    assert result.output.count("Accept partial capacity for this Candidate? [y/N]") == 1
+    assert stack.saved[0]["candidates"] == [first, second]
