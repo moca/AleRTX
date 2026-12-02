@@ -127,7 +127,7 @@ def schedule_text(value: Any) -> str:
 
 DEADLINE_EXAMPLE = f"{datetime.now(UTC).year + 1}-01-31T18:00:00Z"
 """A Hold end deadline to show: always in the future, as the guided question requires."""
-PARTIAL_STEPS = "If AWS has fewer, AleRTX halves the count, down to 1, starting at the largest step your free quota fits."
+PARTIAL_STEPS = "If AWS has fewer instances than you asked for, AleRTX halves the count, down to 1, starting at the largest step your free quota fits."
 
 
 class Question(Enum):
