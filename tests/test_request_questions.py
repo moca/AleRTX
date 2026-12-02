@@ -1191,6 +1191,27 @@ def test_a_notify_reference_keeps_its_copied_tags_and_asks_nothing_about_tags(mo
     assert stack.saved[0]["candidates"][0]["tags"] == {"team": "gpu"}
 
 
+@pytest.mark.parametrize("mode", ["notify", "hold"])
+def test_a_reference_review_prints_help_only_above_a_question_it_asks(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    stack = reference_session(monkeypatch, {"team": "gpu"})
+    flags = ["--name", "train", "--mode", mode, "--schedule", "continuous", "--no-partial",
+             "--candidate", "g5.xlarge:2:us-east-1:use1-az1", "--like", REFERENCE, "--platform", "Linux/UNIX"]
+    if mode == "hold":
+        flags += ["--ends", "8h", "--matching", "targeted", "--tag", "pool=gpu"]
+    # (No group;) type, tenancy, placement group, (copied tags,) AZ and AZ IDs; save; no other Request.
+    result = run(["add", *flags], [*([""] * (7 if mode == "hold" else 5)), "yes", ""])
+
+    lines = result.output.splitlines()
+    for question in questions.Question:
+        for line in {explanation(question, m) for m in ("notify", "hold")}:
+            first = line.splitlines()[0]
+            for at in (i for i, printed in enumerate(lines) if printed == first):
+                assert lines[at + len(line.splitlines())].startswith(question.label), (question, result.output)
+    assert explanation(questions.Question.TYPE) in result.output  # reviewed, so asked
+    assert explanation(questions.Question.PLATFORM) not in result.output  # given as a flag
+    assert stack.saved[0]["candidates"][0]["tags"] == {"team": "gpu"}
+
+
 def explanation(question: questions.Question, mode: str = "hold") -> str:
     return question.help[mode] if isinstance(question.help, dict) else question.help
 
