@@ -250,25 +250,27 @@ def deploy_lock(s3: Any, bucket: str, name: str, arn: str, started: datetime | N
             f"Deploy in progress. Inspect s3://{bucket}/{key}. "
             "If the recorded deploy stopped, remove the lock and retry."
         ) from exc
+    failed: BaseException | None = None
     try:
         yield
-    except BaseException:
-        try:
-            _release(s3, bucket, key)
-        except LockNotReleased as cleanup:  # the block's own failure is the one to report
-            click.echo(cleanup.message, err=True)
-        raise
-    _release(s3, bucket, key)
-
-
-def _release(s3: Any, bucket: str, key: str) -> None:
+    except BaseException as exc:
+        failed = exc
     try:
         s3.delete_object(Bucket=bucket, Key=key)
+        cleanup = None
     except UNCERTAIN as exc:
-        raise LockNotReleased(f"The deploy lock s3://{bucket}/{key} may not be released ({exc}). Check whether "
-                              "it still exists before you remove it.", uncertain=True) from exc
+        cleanup = LockNotReleased(f"The deploy lock s3://{bucket}/{key} may not be released ({exc}). Check "
+                                  "whether it still exists before you remove it.", uncertain=True)
+        cleanup.__cause__ = exc
     except (ClientError, BotoCoreError) as exc:
-        raise LockNotReleased(f"The deploy lock s3://{bucket}/{key} was not released ({exc}).") from exc
+        cleanup = LockNotReleased(f"The deploy lock s3://{bucket}/{key} was not released ({exc}).")
+        cleanup.__cause__ = exc
+    if failed is not None:  # the block's own failure is the one to report; the lock's, on one line
+        if cleanup is not None:
+            click.echo(cleanup.message, err=True)
+        raise failed
+    if cleanup is not None:
+        raise cleanup
 
 
 class LockNotReleased(click.ClickException):
