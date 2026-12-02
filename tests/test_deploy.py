@@ -15,8 +15,9 @@ from click.testing import CliRunner
 from emulator import Emulator
 
 from alertx.cli import bucket as storage
-from alertx.cli import main
+from alertx.cli import main, questions
 from alertx.cli import terraform
+from alertx.cli.settings import EXTRA_TAGS_EXAMPLE, HELP, LABELS, collect, extra_tags_errors, validate_location
 from alertx.cli.stacks import records
 
 
@@ -457,7 +458,7 @@ def test_outputs_version_and_newer_record(emulator: Emulator, log: Path) -> None
     assert log.read_text().count("apply ") == 1
 
 
-def test_2_1_0_updates_a_0_1_0_stack_which_then_refuses_0_1_0(
+def test_2_1_1_updates_a_0_1_0_stack_which_then_refuses_0_1_0(
     emulator: Emulator, log: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runner = CliRunner()
@@ -470,12 +471,12 @@ def test_2_1_0_updates_a_0_1_0_stack_which_then_refuses_0_1_0(
 
     updated = runner.invoke(main, args)
     assert updated.exit_code == 0, updated.output
-    assert json.load(s3.get_object(**obj)["Body"])["alertx_version"] == "2.1.0"
+    assert json.load(s3.get_object(**obj)["Body"])["alertx_version"] == "2.1.1"
 
     monkeypatch.setattr("alertx.cli.version", lambda _: "0.1.0")
     refused = runner.invoke(main, args)
     assert refused.exit_code
-    assert "newer AleRTX 2.1.0; upgrade AleRTX 0.1.0" in refused.output
+    assert "newer AleRTX 2.1.1; upgrade AleRTX 0.1.0" in refused.output
     assert log.read_text().count("apply ") == 2
 
 
@@ -990,3 +991,155 @@ def test_a_deploy_whose_bucket_name_s3_keeps_releasing_creates_nothing(
     assert not boto3.client("s3").list_buckets()["Buckets"]
     assert not log.exists() or "plan " not in log.read_text()
     assert not records()
+
+
+@pytest.fixture
+def no_default_region(emulator: Emulator, log: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A login with no default region: no AWS_REGION or AWS_DEFAULT_REGION, no region in the profile."""
+    monkeypatch.delenv("AWS_REGION")
+    monkeypatch.delenv("AWS_DEFAULT_REGION")
+    config = tmp_path / "aws-config"
+    config.write_text("".join(
+        line for line in (emulator.config_dir / "config").read_text().splitlines(keepends=True)
+        if not line.strip().startswith("region")))
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(config))
+    boto3.DEFAULT_SESSION = None
+    assert boto3.Session().region_name is None
+    plain = boto3.Session.client
+
+    def client(self: Any, service: str, region_name: str | None = None, **kwargs: Any) -> Any:
+        # Real AWS answers STS with no region at its global endpoint, signed for us-east-1; a
+        # custom endpoint URL, as the emulator's, needs a region to sign.
+        if service == "sts" and region_name is None and self.region_name is None:
+            region_name = "us-east-1"
+        return plain(self, service, region_name=region_name, **kwargs)
+
+    monkeypatch.setattr(boto3.Session, "client", client)
+
+
+def test_a_first_deploy_with_no_default_region_asks_for_the_home_region(
+    log: Path, no_default_region: None
+) -> None:
+    answers = ["", "eu-west-1", "yes", "owner@example.org", "", "", "", "", "", "yes"]
+    result = CliRunner().invoke(main, ["deploy"], input="\n".join(answers) + "\n")
+
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert "Home region:" in result.output
+    assert local_record("alertx")["region"] == "eu-west-1"
+    assert "apply " in log.read_text()
+
+
+def test_a_first_deploy_with_no_default_region_and_yes_names_the_flag(
+    log: Path, no_default_region: None
+) -> None:
+    result = CliRunner().invoke(main, ["deploy", "--yes", "--alert-email", "ops@example.org"])
+
+    assert result.exit_code, result.output
+    # The pinned SDK reads AWS_DEFAULT_REGION for a session's region, not AWS_REGION.
+    assert "--home-region" in result.output and "AWS_DEFAULT_REGION" in result.output
+    assert "malformed" not in result.output
+    assert not boto3.client("s3", region_name="us-east-1").list_buckets()["Buckets"]
+
+
+def test_a_second_machine_with_no_default_region_finds_the_region_in_the_default_bucket(
+    log: Path, no_default_region: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    args = ["deploy", "--yes", "--name", "team"]
+    first = CliRunner().invoke(main, args + ["--alert-email", "ops@example.org", "--home-region", "eu-west-1"])
+    assert first.exit_code == 0, first.output
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "second"))
+
+    second = CliRunner().invoke(main, args)
+
+    assert second.exit_code == 0, (second.output, second.exception)
+    assert "Region eu-west-1" in second.output
+    assert local_record("team")["region"] == "eu-west-1"
+
+
+def test_a_second_machine_with_no_default_region_finds_the_region_in_the_chosen_bucket(
+    log: Path, no_default_region: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    chosen_bucket("regional-bucket", "eu-west-1")
+    args = ["deploy", "--yes", "--state-bucket", "regional-bucket"]
+    first = CliRunner().invoke(main, args + ["--alert-email", "ops@example.org", "--home-region", "eu-west-1"])
+    assert first.exit_code == 0, first.output
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "second"))
+
+    second = CliRunner().invoke(main, args)
+
+    assert second.exit_code == 0, (second.output, second.exception)
+    assert "Region eu-west-1" in second.output
+    assert local_record("alertx")["region"] == "eu-west-1"
+
+
+@pytest.fixture
+def terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Standard input is a terminal, as CliRunner's never is."""
+    monkeypatch.setattr(questions, "interactive", lambda: True)
+
+
+def test_an_interactive_deploy_explains_each_question_once_just_above_it(
+    emulator: Emulator, log: Path, terminal: None
+) -> None:
+    answers = ["", "", "yes", "owner@example.org", "", "", "", "", "", "yes"]
+    result = CliRunner().invoke(main, ["deploy"], input="\n".join(answers) + "\n")
+
+    assert result.exit_code == 0, result.output
+    for key, label in LABELS.items():
+        lines = HELP[key]
+        assert lines and all(result.output.count(line) == 1 for line in lines), (key, result.output)
+        assert "\n".join(lines) + "\n" + label in result.output, (key, result.output)
+
+
+def test_yes_and_flag_given_values_print_no_help(emulator: Emulator, log: Path, terminal: None) -> None:
+    result = CliRunner().invoke(main, ["deploy", "--yes", "--alert-email", "ops@example.org"])
+    assert result.exit_code == 0, result.output
+    assert not [line for lines in HELP.values() for line in lines if line in result.output]
+
+    flags = ["--name", "alertx", "--home-region", "us-east-1", "--alert-email", "ops@example.org"]
+    answers = ["yes", "", "", "", "", "", "yes"]
+    result = CliRunner().invoke(main, ["deploy", *flags], input="\n".join(answers) + "\n")
+    assert result.exit_code == 0, result.output
+    for key in ("name", "home_region", "alert_email"):
+        assert HELP[key][0] not in result.output
+    assert HELP["probe_frequency_minutes"][0] in result.output
+
+
+def test_piped_answers_get_the_same_questions_and_no_help(emulator: Emulator, log: Path) -> None:
+    answers = ["", "", "yes", "owner@example.org", "", "", "", "", "", "yes"]
+    result = CliRunner().invoke(main, ["deploy"], input="\n".join(answers) + "\n")
+
+    assert result.exit_code == 0, result.output
+    assert all(f"{label}" in result.output for label in LABELS.values()), result.output
+    assert not [line for lines in HELP.values() for line in lines if line in result.output]
+
+
+def test_the_extra_tags_example_in_the_help_is_tags_deploy_accepts() -> None:
+    assert f"Example: {EXTRA_TAGS_EXAMPLE}." in HELP["extra_tags"][1]
+    example = json.loads(EXTRA_TAGS_EXAMPLE)
+    assert example and extra_tags_errors(example) == []
+
+
+def test_the_region_and_email_examples_in_the_help_are_values_deploy_accepts() -> None:
+    assert "for example us-east-1." in HELP["home_region"][0]
+    validate_location("home_region", "us-east-1")
+    assert "for example ops@example.com." in HELP["alert_email"][0]
+    assert collect({"alert_email": "ops@example.com"}, {}, yes=True)["alert_email"] == "ops@example.com"
+
+
+def test_the_deploy_page_quotes_the_questions_as_deploy_prints_them(
+    emulator: Emulator, log: Path, terminal: None
+) -> None:
+    page = (Path(__file__).resolve().parents[1] / "docs/deploy.md").read_text()
+    quoted = page.split("## What `alertx deploy` asks", 1)[1].split("```text\n", 1)[1].split("```", 1)[0]
+    answers = ["", "", "y", "you@example.com", "", "", "", "", "", "yes"]  # as the page answers them
+    result = CliRunner().invoke(main, ["deploy"], input="\n".join(answers) + "\n")
+    assert result.exit_code == 0, result.output
+
+    def transcript(text: str) -> list[str]:
+        """The lines, without the identity lines, which name the account and its role."""
+        return [line.rstrip() for line in text.splitlines() if not line.startswith(("Account ", "ARN "))]
+
+    printed = transcript(result.output)
+    last = next(i for i, line in enumerate(printed) if line.startswith(LABELS["extra_tags"]))
+    assert transcript(quoted) == printed[: last + 1]

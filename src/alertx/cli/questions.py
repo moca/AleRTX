@@ -125,52 +125,143 @@ def schedule_text(value: Any) -> str:
     return f"{','.join(value['days'])} {','.join(value['slots'])} {value['timezone']}" if value else "continuous"
 
 
-class Question(Enum):
-    NAME = "name", "Request name"
-    MODE = "mode", "Mode"
-    END = "ends", "Hold end"
-    MATCH = "matching", "Instance matching"
-    DEFAULT_PARTIAL = "partial", "Accept partial capacity by default?"
-    KEEP_TAGS = "tags", "Keep these Hold tags?"
-    TAGS = "tags", "Hold tag (k=v; blank to finish)"
-    KEEP_GROUPS = "groups", "Keep these Capacity Reservation groups?"
-    GROUPS = "groups", "Capacity Reservation group name or ARN each Hold joins (blank to finish)"
-    SCHEDULE = "search_schedule", "Search schedule"
-    LIKE = "like", "Copy a reservation you own? (blank for none)"
-    PLATFORM = "platform", "Platform"
-    TENANCY = "tenancy", "Tenancy"
-    GROUP = "placement_group_arn", "Placement group ARN (- for none)"
-    KEEP_COPIED_TAGS = "candidate.tags", "Keep these copied tags?"
-    COPIED_TAGS = "candidate.tags", "Copied tag (k=v; blank to finish)"
-    TYPE = "candidate.type", "Instance type"
-    COUNT = "candidate.count", "Instance count"
-    REGION = "candidate.region", "Region"
-    SPECIFIC = "candidate.az_ids", "Do you need a specific AZ?"
-    ZONES = "candidate.az_ids", "AZ IDs, comma-separated"
-    PARTIAL = "candidate.partial", "Accept partial capacity for this Candidate?"
-    ANOTHER = "candidates", "Add another Candidate?"
+DEADLINE_EXAMPLE = f"{datetime.now(UTC).year + 1}-01-31T18:00:00Z"
+"""A Hold end deadline to show: always in the future, as the guided question requires."""
+PARTIAL_FEWER = "If AWS has fewer instances than you asked for, AleRTX"
 
-    def __init__(self, field: str, label: str) -> None:
+
+class Question(Enum):
+    NAME = (
+        "name", "Request name",
+        "A name for this Request, for example training: 1 to 64 letters, digits, underscores, dots or hyphens.",
+    )
+    MODE = (
+        "mode", "Mode",
+        "notify: AleRTX emails you an Alert when it finds capacity, "
+        "but a repeat find after the Cooldown sends no new email. "
+        "hold: AleRTX also keeps the capacity for you as a Hold, which you pay for.",
+    )
+    END = (
+        "ends", "Hold end",
+        "When the Hold ends. Type a duration (for example 8h), "
+        f"a future date and time with Z or an offset (for example {DEADLINE_EXAMPLE}), or open.\n"
+        "AWS bills until the reservation ends: a timed Hold can bill up to about one hour after this time. "
+        "open bills until you run alertx release and the cancel succeeds.",
+    )
+    MATCH = (
+        "matching", "Instance matching",
+        "open: a launch uses the Hold if its type, platform, AZ and tenancy match "
+        "and its reservation preference allows open reservations. "
+        "If the Hold is in a cluster placement group, the launch must be in it too.\n"
+        "targeted: only a launch that names the Hold or its group.",
+    )
+    ADD_TAGS = (
+        "tags", "Add tags to each Hold?",
+        "Your workloads (for example Karpenter or EKS Auto Mode) can select a Hold by these tags. "
+        "Example: workload=training",
+    )
+    KEEP_TAGS = "tags", "Keep these Hold tags?", "No: you enter the Hold tags again, one per prompt."
+    TAGS = (
+        "tags", "Hold tag (k=v; blank to finish)",
+        "A tag on each Hold, as key=value, for example workload=training. Your workloads select on these.",
+    )
+    KEEP_GROUPS = (
+        "groups", "Keep these Capacity Reservation groups?", "No: you enter the groups again, one per prompt."
+    )
+    GROUPS = (
+        "groups", "Capacity Reservation group name or ARN each Hold joins (blank to finish)",
+        "A Capacity Reservation group that each Hold joins, by name or ARN, for example gpu-training. "
+        "It must exist in the region of each Candidate.",
+    )
+    SCHEDULE = (
+        "search_schedule", "Search schedule",
+        "When AleRTX may search: days, times and an IANA time zone, for example MON-FRI 09:00-18:00 Europe/Paris. "
+        "Type continuous to search all the time.",
+    )
+    LIKE = (
+        "like", "Copy a reservation you own? (blank for none)",
+        {"notify": "Copy the type, platform, AZ, tenancy and placement group of a reservation you own, listed above. "
+                   "Leave blank for none.",
+         "hold": "Copy the type, platform, AZ, tenancy, placement group and user tags of a reservation you own, "
+                 "listed above. Leave blank for none."},
+    )
+    PLATFORM = "platform", "Platform", "The EC2 platform of the instances, for example Linux/UNIX or Windows."
+    TENANCY = "tenancy", "Tenancy", "default (shared hardware) or dedicated."
+    GROUP = (
+        "placement_group_arn", "Placement group ARN (- for none)",
+        "A placement group for the reservation, for example "
+        "arn:aws:ec2:us-east-1:123456789012:placement-group/my-cluster. Type - for none.",
+    )
+    ADD_COPIED_TAGS = (
+        "candidate.tags", "Add tags to this Candidate's Holds?",
+        "Tags for the Holds of this Candidate only, beside the Hold tags of the Request. Example: project=training",
+    )
+    KEEP_COPIED_TAGS = (
+        "candidate.tags", "Keep these copied tags?",
+        "These are the tags on the Holds of this Candidate. No: you enter them again, one per prompt.",
+    )
+    COPIED_TAGS = (
+        "candidate.tags", "Copied tag (k=v; blank to finish)",
+        "A tag on the Holds of this Candidate, as key=value, for example project=training.",
+    )
+    TYPE = "candidate.type", "Instance type", "The EC2 instance type, for example g6e.xlarge."
+    COUNT = "candidate.count", "Instance count", "How many instances, for example 1."
+    REGION = "candidate.region", "Region", "The AWS region to search, for example us-east-1."
+    SPECIFIC = (
+        "candidate.az_ids", "Do you need a specific AZ?",
+        "An AZ ID names the same Availability Zone in every account, for example use1-az1. "
+        "No: AleRTX tries every AZ ID that offers the type.",
+    )
+    ZONES = (
+        "candidate.az_ids", "AZ IDs, comma-separated",
+        "One or more AZ IDs from the list above, in the order to try, for example use1-az1,use1-az4.",
+    )
+    PARTIAL = (
+        "candidate.partial", "Accept partial capacity for this Candidate?",
+        {"notify": f"{PARTIAL_FEWER} tries halved counts down to 1, and its Alert says how many it found.",
+         "hold": f"{PARTIAL_FEWER} holds a halved count, down to 1, and may grow it on later Cycles."},
+    )
+    ANOTHER = (
+        "candidates", "Add another Candidate?",
+        "A Candidate is another way to meet the same need: another type, count or region. "
+        "AleRTX tries them in order.",
+    )
+
+    def __init__(self, field: str, label: str, help: str | dict[str, str]) -> None:
         self.field = field
         self.label = label
+        self.help = help  # printed once, above the first prompt; by mode where that matters
 
-    def prompt(self, **options: Any) -> Any:
+    def explain(self, shown: set["Question"], mode: str | None = None) -> None:
+        """Print the help line, unless ``shown`` already holds this Question."""
+        if self not in shown:
+            shown.add(self)
+            click.echo(self.help[mode or "notify"] if isinstance(self.help, dict) else self.help)
+
+    def prompt(self, shown: set["Question"], **options: Any) -> Any:
+        self.explain(shown)
         return click.prompt(self.label, **options)
 
-    def confirm(self, **options: Any) -> bool:
+    def confirm(self, shown: set["Question"], **options: Any) -> bool:
+        self.explain(shown)
         return click.confirm(self.label, **options)
 
 
-def tag_answers(old: dict[str, str] | None, *, copied: bool = False) -> dict[str, str]:
+def tag_answers(old: dict[str, str] | None, shown: set[Question], *, copied: bool = False) -> dict[str, str]:
     question = Question.COPIED_TAGS if copied else Question.TAGS
     keep = Question.KEEP_COPIED_TAGS if copied else Question.KEEP_TAGS
+    add = Question.ADD_COPIED_TAGS if copied else Question.ADD_TAGS
     label = "Copied tag" if copied else "Hold tag"
     if old:
         click.echo(f"{label}s: {tags_text(old)}")
-        if keep.confirm(default=True):
+        if keep.confirm(shown, default=True):
             return old
+    elif not add.confirm(shown, default=False):
+        return {}
+    else:
+        shown.add(question)  # the add question explained them
     tags: dict[str, str] = {}
-    while text := question.prompt(default="", show_default=False):
+    while text := question.prompt(shown, default="", show_default=False):
         try:
             key, value = tag(text, label)
             if key in tags:
@@ -184,14 +275,14 @@ def tag_answers(old: dict[str, str] | None, *, copied: bool = False) -> dict[str
     return tags
 
 
-def group_answers(old: list[str] | None) -> list[str]:
+def group_answers(old: list[str] | None, shown: set[Question]) -> list[str]:
     """A hold Request's Capacity Reservation groups, one per prompt; or ``old``, kept."""
     if old:
         click.echo(f"Capacity Reservation groups: {', '.join(old)}")
-        if Question.KEEP_GROUPS.confirm(default=True):
+        if Question.KEEP_GROUPS.confirm(shown, default=True):
             return old
     groups: list[str] = []
-    while text := Question.GROUPS.prompt(default="", show_default=False):
+    while text := Question.GROUPS.prompt(shown, default="", show_default=False):
         if text in groups:
             click.echo(f"Error: {text!r} is given twice", err=True)
         elif errors := check_groups([*groups, text]):
@@ -201,8 +292,11 @@ def group_answers(old: list[str] | None) -> list[str]:
     return groups
 
 
-def reference_questions(item: dict[str, Any], before: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
-    """Review the reference snapshot, applying answers only to this attempt."""
+def reference_questions(
+    item: dict[str, Any], before: dict[str, Any], extra: dict[str, Any], shown: set[Question], mode: str
+) -> dict[str, Any]:
+    """Review the reference snapshot, applying answers only to this attempt. Notify Probes carry
+    no copied tags, so a notify Request keeps the snapshot's tags unasked."""
     copied = before | item
     if extra.get("like") and "placement_group_arn" not in item:
         copied.pop("placement_group_arn", None)
@@ -212,9 +306,10 @@ def reference_questions(item: dict[str, Any], before: dict[str, Any], extra: dic
             continue
         default = copied.get(key, "")
         if question is Question.COPIED_TAGS:
-            copied[key] = tag_answers(default or {}, copied=True)
+            if mode == "hold":
+                copied[key] = tag_answers(default or {}, shown, copied=True)
         else:
-            value = question.prompt(default=default)
+            value = question.prompt(shown, default=default)
             if value and not (question is Question.GROUP and value == "-"):
                 copied[key] = value
             else:
@@ -239,13 +334,14 @@ def collect(
     taken = {r["name"] for r in entries if isinstance(r, dict) and isinstance(r.get("name"), str)}
     entries = [r for r in entries if isinstance(validate_request(r), dict)]
     old = original or {}
+    shown: set[Question] = set()  # each help line is printed once, above the first prompt
 
     def ask(
         question: Question, default: Any, choices: list[str] | None = None, convert: Callable[[str], Any] | None = None
     ) -> Any:
         if (value := values.get(question.field)) is not None:
             return convert(value) if convert else value
-        return question.prompt(default=default, type=click.Choice(choices) if choices else None, value_proc=convert)
+        return question.prompt(shown, default=default, type=click.Choice(choices) if choices else None, value_proc=convert)
 
     def name_answer(text: str) -> str:
         if not valid_name(text):
@@ -260,8 +356,9 @@ def collect(
     raw: dict[str, Any] = old | dict(name=name, mode=mode, candidates=[])
     partial = values.get("partial")
     if mode == "hold":
-        end = old.get("hold_end") or {}
-        end_text = hold_end_text(end)
+        # An edited Hold keeps its end (omitted is open) as the default; a new Hold has none,
+        # since open bills until it is released.
+        end_text = hold_end_text(old.get("hold_end") or {}) if old.get("mode") == "hold" else None
 
         def future_end(text: str) -> dict[str, Any]:
             end = hold_end(text)
@@ -279,26 +376,22 @@ def collect(
         raw["instance_match_criteria"] = ask(
             Question.MATCH, old.get("instance_match_criteria") or "open", ["open", "targeted"]
         )
-        if partial is None:
-            partial = Question.DEFAULT_PARTIAL.confirm(
-                default=bool(old.get("candidates")) and all(c.get("partial") for c in old["candidates"])
-            )
-
         given = values.get("tags")
         if given is None:
-            given = tag_answers(old.get("tags"))
+            given = tag_answers(old.get("tags"), shown)
         raw["tags"] = given
         if not raw["tags"]:
             raw.pop("tags")
         chosen = values.get("groups")
         if chosen is None:
-            chosen = group_answers(old.get("groups"))
+            chosen = group_answers(old.get("groups"), shown)
         raw["groups"] = chosen
         if not raw["groups"]:
             raw.pop("groups")
     elif values.get("ends") or values.get("matching") or values.get("tags") or values.get("groups"):
         raise click.UsageError("--ends, --matching, --tag and --group require hold mode.")
     else:
+        click.echo("Notify mode has no per-Request tags: its Probes carry only the stack's extra tags and AleRTX's own.")
         raw.pop("hold_end", None)
         raw.pop("instance_match_criteria", None)
         raw.pop("tags", None)
@@ -326,10 +419,14 @@ def collect(
         if not ids:
             return ""
         click.echo(f"{region}: {', '.join(ids)}")
-        return str(Question.LIKE.prompt(default="", show_default=False, type=click.Choice(["", *ids])))
+        Question.LIKE.explain(shown, mode)
+        return str(Question.LIKE.prompt(shown, default="", show_default=False, type=click.Choice(["", *ids])))
 
     options = values.get("candidates") or ()
     existing = old.get("candidates", [])
+    # The last explicit partial answer, not the previous Candidate's saved value: the default
+    # for a later new Candidate, so a one-instance Candidate in between does not reset it.
+    last_partial_answer = False
     while True:
         index = len(raw["candidates"])
         before = existing[index] if index < len(existing) else {}
@@ -346,10 +443,10 @@ def collect(
                 item = candidate(options[index], bool(partial))
             else:
                 kind = defaults.get("instance_type", "") if extra.get("like") or before.get("like") else Question.TYPE.prompt(
-                    default=defaults.get("instance_type", "g4dn.xlarge"), value_proc=instance_type
+                    shown, default=defaults.get("instance_type", "g4dn.xlarge"), value_proc=instance_type
                 )
-                count = Question.COUNT.prompt(default=str(defaults.get("instance_count", 1)), value_proc=instance_count)
-                region = Question.REGION.prompt(default=defaults.get("region", stack.region))
+                count = Question.COUNT.prompt(shown, default=str(defaults.get("instance_count", 1)), value_proc=instance_count)
+                region = Question.REGION.prompt(shown, default=defaults.get("region", stack.region))
                 item = dict(instance_type=kind, instance_count=count, region=region, partial=bool(partial))
             try:
                 if not extra.get("like") and not before.get("like") and (not regional_offer or item["region"] != stack.region):
@@ -357,7 +454,7 @@ def collect(
                         extra["like"] = selected
                 copy_reference(raw, item, extra, read, confirm_matching=confirm_matching)
                 if item.get("like") or before.get("like"):
-                    item = reference_questions(item, before, extra)
+                    item = reference_questions(item, before, extra, shown, mode)
                 reading = lookup(item["instance_type"], item["region"])
                 assess(session, item, reading, offer=increases)
                 if index == 0:
@@ -388,14 +485,22 @@ def collect(
                     click.echo(exc.format_message(), err=True)
                     choose_zones = True
         else:
-            choose_zones = Question.SPECIFIC.confirm(default=bool(zones))
+            choose_zones = Question.SPECIFIC.confirm(shown, default=bool(zones))
         if not choose_zones and (not supplied or item.get("like")):
             item.pop("availability_zone_ids", None)
         if choose_zones:
             click.echo(", ".join(f"{z} ({n})" for z, n in reading["zones"].items()))
-            item["availability_zone_ids"] = Question.ZONES.prompt(default=",".join(zones) or None, value_proc=offered_ids)
+            item["availability_zone_ids"] = Question.ZONES.prompt(shown, default=",".join(zones) or None, value_proc=offered_ids)
         if not supplied and values.get("partial") is None:
-            item["partial"] = Question.PARTIAL.confirm(default=before.get("partial", bool(partial)))
+            # One instance is all or nothing whatever partial says: ask only when it can matter.
+            # An edit keeps a one-instance Candidate's stored value, since nobody was asked.
+            if item["instance_count"] > 1:
+                Question.PARTIAL.explain(shown, mode)
+                last_partial_answer = item["partial"] = Question.PARTIAL.confirm(
+                    shown, default=before.get("partial", last_partial_answer)
+                )
+            else:
+                item["partial"] = bool(before.get("partial", False))
         description = totals(reading["facts"], item["instance_count"])
         click.echo(f"Candidate {index+1}: {description}")
         retained = {} if item.get("like") else before.copy()
@@ -406,7 +511,7 @@ def collect(
         if options:
             if index + 1 == len(options):
                 break
-        elif not Question.ANOTHER.confirm(default=index + 1 < len(existing)):
+        elif not Question.ANOTHER.confirm(shown, default=index + 1 < len(existing)):
             break
     if any(i > len(raw["candidates"]) for i in values.get("reference_options", {})):
         raise click.UsageError("Reference option names a missing Candidate")
@@ -447,7 +552,7 @@ def combined(entries: list[dict[str, Any]], lookup: Callable[[str, str], dict[st
 
 
 def cost(raw: dict[str, Any], frequency: int, cooldown: int) -> None:
-    click.echo("Worst-case daily cost (On-Demand rates):")
+    click.echo("Cost formula (On-Demand rates, without cancellation delays):")
     end = raw.get("hold_end") or {}
     if raw["mode"] == "hold":
         click.echo("At most one Candidate can hold.")

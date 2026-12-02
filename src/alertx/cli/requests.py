@@ -5,7 +5,8 @@ the stack's account only; it never writes the config table itself. It checks a R
 the same validator first, for fast feedback; the Lambda's check, with the Cycle's time zone
 database, is the one that counts.
 Exit 2: the settings Lambda (or the CLI's own check) refused, with the reasons: an invalid
-Request, a name already used, or a document it can't read. Exit 1: anything else went wrong,
+Request, a name already used, a document it can't read, or a lookup input (a type with no
+offering, a reservation it can't copy). Exit 1: anything else went wrong,
 or whether an add was saved is unknown: the same command with its ``--op-id`` settles that.
 """
 
@@ -45,6 +46,14 @@ class Refused(click.ClickException):
 
     def format_message(self) -> str:
         return "Refused:\n" + "\n".join(f"  {e}" for e in self.errors)
+
+
+class LookupRefused(Refused):
+    """An input the lookup refused, such as a type with no offering: no Request was refused,
+    so only its reasons, still with exit 2."""
+
+    def format_message(self) -> str:
+        return "\n".join(self.errors)
 
 
 @click.group()
@@ -100,6 +109,8 @@ def invoke(
         raise Refused([f"The Requests changed since you read them (now v{answer['version']}). "
                        "Run the command again to apply your change to the current Requests."])
     if isinstance(answer.get("errors"), list):
+        if op == "lookup":
+            raise LookupRefused([str(e) for e in answer["errors"]])
         raise Refused([str(e) for e in answer["errors"]])
     if answer.get("unknown") is True:
         basis = f" --based-on {fields['based_on']}" if op in ("edit", "rm", "restore") else ""
@@ -160,7 +171,7 @@ def add(
             checked = check(raw)
             review_groups(session, found, checked, guided=True)
             questions.offer_increases(session, increases)  # the Request passed: groups too
-            click.echo(summary(checked, 0))
+            click.echo(summary(checked, 0, guided=True))
             if click.prompt("Save this Request? Type yes to save", default="no") != "yes":
                 return
             token = op_id or uuid.uuid4()
@@ -361,7 +372,7 @@ def ls(stack: str | None, as_json: bool) -> None:
         click.echo("\n".join(lines) or "No Requests. Add one with: alertx request add")
 
 
-def summary(raw: Any, index: int) -> str:
+def summary(raw: Any, index: int, *, guided: bool = False) -> str:
     """The document's Request ``index`` as one line: name, mode, Hold end, matching, schedule
     and its Candidates in order; or, for one the Cycle skips, its name and the reasons."""
     checked = validate_request(raw)
@@ -385,11 +396,13 @@ def summary(raw: Any, index: int) -> str:
             words.append(f"groups {', '.join(groups)}")
     if (when := checked.get("search_schedule")) is not None:
         words.append(f"searches {','.join(when['days'])} {','.join(when['slots'])} {when['timezone']}")
+    # The guided preview of a Notify Request leaves out the copied tags: it asks nothing about them.
+    hidden = {"tags"} if guided and checked["mode"] == "notify" else set()
     shown = []
     for number, c in enumerate(checked["candidates"], 1):
         where = ",".join(c.get("availability_zone_ids") or []) or "any AZ"
         partial = ", partial" if c["partial"] else ""
-        attributes = ", ".join(f"{key}={c[key]}" for key in REFERENCE_FIELDS if key in c)
+        attributes = ", ".join(f"{key}={c[key]}" for key in REFERENCE_FIELDS if key in c and key not in hidden)
         if attributes:
             partial += ", " + attributes
         shown.append(f"{number}. {c['instance_type']} × {c['instance_count']} {c['region']}, {where}{partial}")

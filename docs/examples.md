@@ -50,7 +50,7 @@ alertx request add --name g6e-notify --mode notify --candidate g6e.xlarge:1:us-e
 
 ## Keep a GPU for inference until I release it
 
-Keep 1 × g6e.xlarge for an inference service, with a second region as a fallback. Your model must run on every Candidate you list. g6e.xlarge is offered in us-east-1, us-east-2, us-west-2 and eu-central-1 (checked 2026-11-30).
+Keep 1 × g6e.xlarge for an inference service, with a second region as a fallback. Your model must run on every Candidate you list. g6e.xlarge is offered in us-east-1, us-east-2, us-west-2 and eu-central-1 (checked 2026-12-02).
 
 ```sh
 alertx request add --name inference --mode hold --ends open \
@@ -257,7 +257,7 @@ An earlier Request with the same name can still have a Hold. Then `request add` 
 
 ## Stay in EU regions only
 
-List only EU regions, in your order. Check that each type is offered in each region first. For example, g6e.xlarge is not offered in eu-west-1 or eu-west-3 (checked 2026-11-30).
+List only EU regions, in your order. Check that each type is offered in each region first. For example, g6e.xlarge is not offered in eu-west-1 or eu-west-3 (checked 2026-12-02).
 
 ```sh
 alertx request add --name eu-only --mode notify \
