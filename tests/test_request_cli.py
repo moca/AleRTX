@@ -1305,14 +1305,29 @@ def test_rm_warns_when_a_hold_probe_may_already_bill(
     assert "AWS may already bill" in result.output
     assert "alertx status" in result.output and "Remove the Request and keep the Hold? [y/N]" in result.output
     assert result.exit_code != 0
+    assert [r["name"] for r in json.loads(alertx("request", "ls", "--json").output)] == ["train"]
+    removed = alertx("request", "rm", "train", "--yes")
+    warning, confirmation, _ = removed.output.partition("Removed train")
+    assert removed.exit_code == 0 and confirmation
+    assert "AWS may already bill" in warning and "alertx status" in warning and "[y/N]" not in warning
 
 
 @pytest.mark.parametrize("confirmed", ["interactive", "flag"])
-def test_rm_allows_confirmation_when_the_hold_lookup_fails(settings_lambda: SettingsLambda, confirmed: str) -> None:
-    assert alertx("request", "add", "--name", "train", "--candidate", "g5.xlarge:1:us-east-1").exit_code == 0
+@pytest.mark.parametrize("failure", ["refused", "FunctionError"])
+def test_rm_allows_confirmation_when_the_hold_lookup_fails(
+    world: World, settings_lambda: SettingsLambda, confirmed: str, failure: str,
+) -> None:
+    assert alertx("request", "add", "--name", "train", "--mode", "hold", "--ends", "1h",
+                  "--candidate", "g5.xlarge:1:us-east-1").exit_code == 0
+    world.run_cycle()
+    [hold] = json.loads(alertx("status", "--json").output)["holds"]
 
     def unavailable(event: dict[str, Any], context: Any) -> dict[str, Any]:
+        settings_lambda.function_error = None
         if event["op"] == "release" and event["preview"]:
+            if failure == "FunctionError":
+                settings_lambda.function_error = "Unhandled"
+                return {"errorMessage": "lookup timed out"}
             return {"api": 1, "ok": False, "errors": ["Release not started: lookup timed out"]}
         return settings.handler(event, context)
 
@@ -1325,6 +1340,7 @@ def test_rm_allows_confirmation_when_the_hold_lookup_fails(settings_lambda: Sett
     result = CliRunner().invoke(main, args + (["--yes"] if confirmed == "flag" else []), input="yes\n")
     assert result.exit_code == 0 and warning in result.output.partition("Removed train")[0]
     assert "Removed train" in result.output and "Release not started" not in result.output
+    assert f"A Hold keeps running. To end it: alertx release --reservation {hold['reservation']}" in result.output.split("Removed train")[1]
     assert ("[y/N]" in result.output) == (confirmed == "interactive")
 
 
