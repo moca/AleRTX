@@ -55,7 +55,7 @@ def read_record(s3: Any, bucket: str, key: str, account: str) -> dict[str, Any] 
         if exc.response["ResponseMetadata"]["HTTPStatusCode"] == 403:
             return None
         raise click.ClickException(f"Cannot read s3://{bucket}/{key}: {exc}") from exc
-    return dict(json.loads(body))
+    return json_object(body, f"s3://{bucket}/{key}")
 
 
 RELEASE_SECONDS = 900
@@ -168,10 +168,20 @@ def require_versioning(s3: Any, bucket: str, account: str) -> None:
 
 
 def read(s3: Any, bucket: str, key: str) -> dict[str, Any]:
+    """The JSON object at ``key``, {} if it doesn't exist. Anything but an object stops the run:
+    ``dict()`` would turn a list of pairs into settings nobody wrote."""
     try:
-        return dict(json.loads(s3.get_object(Bucket=bucket, Key=key)["Body"].read()))
+        body = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
     except s3.exceptions.NoSuchKey:
         return {}
+    return json_object(body, f"s3://{bucket}/{key}")
+
+
+def json_object(body: bytes, where: str) -> dict[str, Any]:
+    loaded = json.loads(body)
+    if not isinstance(loaded, dict):
+        raise click.ClickException(f"{where} is not a JSON object: inspect it.")
+    return loaded
 
 
 def write(s3: Any, bucket: str, key: str, value: dict[str, Any]) -> None:
