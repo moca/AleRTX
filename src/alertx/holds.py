@@ -306,6 +306,7 @@ def status(dynamodb: Any, document: Document, event: dict[str, Any], now: dateti
             "current": generation.current,
             "retained_holds": [hold.reservation_id for _, hold in generation.holds()] if generation.current is False else [],
             "mode": generation.entry.get("mode") if generation.entry is not None else None,
+            "finished": generation.shared.finished,
             "activity": (activity(generation, configured.get(generation.owner, []), now) if generation.current
                          else "removed" if generation.current is False else "unknown: Requests document unavailable"),
             "candidates": candidates,

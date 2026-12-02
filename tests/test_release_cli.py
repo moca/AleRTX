@@ -452,7 +452,8 @@ def test_status_shows_generations_and_holds_and_json_prints_the_structure(world:
     raw = alertx("status", "--json")
 
     assert shown.exit_code == 0, shown.output
-    assert f"training (hold, Request id 3): holding {later} open-ended\n" in shown.output
+    assert (f"training (hold, Request id 3): finished, Hold {later} active "
+            "(open-ended: billed until you run alertx release training)\n") in shown.output
     assert "earlier training (removed, Request id 1)\n" in shown.output
     assert f"{first}  earlier training (removed, Request id 1): g4dn.xlarge × 1, us-east-1, use1-az1" in shown.output
     assert [h["reservation"] for h in json.loads(raw.output)["holds"]] == [later, first]
@@ -580,3 +581,46 @@ def test_status_gives_a_pending_join_its_command_and_a_released_holds_none(world
     assert "being released" in releasing, releasing
     assert "group pool: not joined, and never will be: the Hold is ending" in releasing
     assert "to join it now" not in releasing and reservation in releasing
+
+
+def test_status_says_a_finished_hold_requests_open_ended_hold_bills_until_released(
+    world: World, settings_lambda: SettingsLambda
+) -> None:
+    reservation = holding(world)
+
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert (f"  training (hold, Request id 1): finished, Hold {reservation} active "
+            "(open-ended: billed until you run alertx release training)\n") in shown.output
+
+
+def test_status_says_a_finished_hold_requests_hold_with_an_end_bills_until_then_in_utc(
+    world: World, settings_lambda: SettingsLambda
+) -> None:
+    added = alertx("request", "add", "--name", "training", "--mode", "hold", "--ends", "8h",
+                   "--candidate", "g4dn.xlarge:1:us-east-1")
+    assert added.exit_code == 0, added.output
+    world.run_cycle()
+    [reservation] = states(world)
+    end = json.loads(alertx("status", "--json").output)["holds"][0]["end"]
+
+    shown = alertx("status")
+
+    assert shown.exit_code == 0, shown.output
+    assert end.endswith("+00:00"), end
+    assert f"  training (hold, Request id 1): finished, Hold {reservation} active (billed until {end})\n" in shown.output
+
+
+def test_status_says_a_finished_hold_requests_hold_ended_once_released(
+    world: World, settings_lambda: SettingsLambda
+) -> None:
+    holding(world)
+    assert release("training", "--yes").exit_code == 0
+
+    shown = alertx("status")
+    raw = json.loads(alertx("status", "--json").output)
+
+    assert shown.exit_code == 0, shown.output
+    assert "  training (hold, Request id 1): finished, Hold ended\n" in shown.output
+    assert raw["requests"][0]["activity"] == "finished" and raw["requests"][0]["finished"] is True

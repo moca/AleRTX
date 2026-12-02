@@ -8,6 +8,7 @@ prompt, or anything else went wrong.
 """
 
 import json
+from datetime import UTC, datetime
 from collections.abc import Mapping
 from typing import Any, cast
 
@@ -156,6 +157,30 @@ def _group_line(group: dict[str, Any]) -> str:
     return f"\n    group {group['group']}: not joined yet; to join it now: {group['command']}"
 
 
+def _doing(row: dict[str, Any], holds: list[DescribedHold]) -> str:
+    """What a current Request does now. A finished hold Request says whether its Hold still
+    bills, from the Holds this status read: "finished" alone hid a Hold that bills."""
+    if row["mode"] != "hold" or not row.get("finished"):  # a settings Lambda before 2.1.1 sends no "finished"
+        return str(row["activity"])
+    skipped = "skipped, " if str(row["activity"]).startswith("skipped") else ""
+    own = [h for h in holds if h["owner"] == row["owner"] and h["state"] not in ENDED]
+    if not own:
+        return f"{skipped}finished, Hold ended"
+    return skipped + "finished, " + "; ".join(f"Hold {h['reservation']} active ({_billed(h, row['name'])})" for h in own)
+
+
+ENDED = ("cancelled", "expired", "failed")
+"""The states in which EC2 reports a reservation no longer billed."""
+
+
+def _billed(hold: DescribedHold, name: str) -> str:
+    if hold["released_at"]:
+        return "being released: billed until AWS reports it cancelled"
+    if hold["end"]:
+        return f"billed until {datetime.fromisoformat(hold['end']).astimezone(UTC).isoformat()}"
+    return f"open-ended: billed until you run alertx release {name}"
+
+
 @click.command()
 @stack_option
 @click.option("--json", "as_json", is_flag=True, help="Print the settings Lambda's status as it answers it.")
@@ -179,7 +204,7 @@ def status(stack: str | None, as_json: bool) -> None:
         for row in answer["requests"]:
             if row["current"]:
                 mode = f"{row['mode']}, Request id {row['request_id']}" if row["request_id"] is not None else row["mode"]
-                lines.append(f"  {row['name']} ({mode}): {row['activity']}")
+                lines.append(f"  {row['name']} ({mode}): {_doing(row, answer['holds'])}")
             elif row["current"] is None:
                 lines.append(f"  {owned_by(row | {'request': row['name']})}: {row['activity']}")
             else:
