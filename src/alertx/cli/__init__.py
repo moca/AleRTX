@@ -239,8 +239,9 @@ class Resent:
     """The configured address's state, read under the lock after the apply."""
     result: str
     """The line that says what was sent, or why nothing was."""
-    subscribed: bool = False
-    """Whether a missing address was just subscribed: the state read before it is then stale."""
+    stale: bool = False
+    """Whether the Subscribe was sent (a missing address subscribed, or an uncertain reply): the
+    state read before it then no longer holds."""
 
 
 def _ask_resend(session: Any, stack: stacks.Stack, configured: str) -> bool:
@@ -272,14 +273,14 @@ def _resend(session: Any, stack: stacks.Stack, configured: str) -> Resent:
         alert_email.resend(session, stack, email)
     except bucket.UNCERTAIN as exc:  # SNS may have subscribed it
         return Resent(email, f"The alert email subscription could not be verified ({exc}). Run alertx status to "
-                             "check it.")
+                             "check it.", stale=True)
     except (BotoCoreError, ClientError) as exc:
         not_sent = "The alert email was not subscribed" if email.state == "missing" else \
             "The confirmation email was not sent again"
         return Resent(email, f"{not_sent}: {exc}")
     if email.state == "missing":
         return Resent(email, f"Subscribed {configured} to the alert topic: AWS sent the confirmation email.\n"
-                             "Click Confirm subscription in the email from AWS Notifications.", subscribed=True)
+                             "Click Confirm subscription in the email from AWS Notifications.", stale=True)
     return Resent(email, f"Confirmation email sent again to {configured}.")
 
 
@@ -292,7 +293,7 @@ def _report_alert_email(session: Any, stack: stacks.Stack, configured: str | Non
         click.echo(f"Alert email: AWS sent the confirmation email to {configured}.")
         return
     email = sent.email if sent else alert_email.read(session, stack, configured)
-    if sent and sent.subscribed:  # the state read before the Subscribe no longer holds
+    if sent and sent.stale:  # the state read before the Subscribe no longer holds
         click.echo(sent.result)
         return
     if email.line("alertx deploy") is not None:  # only then the --stack hint

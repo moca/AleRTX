@@ -1377,6 +1377,7 @@ def test_a_lost_subscribe_reply_says_the_subscription_could_not_be_verified(
     assert ("The alert email subscription could not be verified (Read timeout on endpoint URL: \"scripted by the "
             "fault layer\"). Run alertx status to check it.\n") in result.output
     assert "was not subscribed" not in result.output and "not sent again" not in result.output
+    assert "is not subscribed" not in result.output and "To subscribe it again" not in result.output  # stale
 
 
 def test_a_lost_lock_delete_reply_says_the_lock_may_not_be_released(
