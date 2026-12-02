@@ -644,8 +644,9 @@ def test_status_warns_near_the_top_that_the_alert_email_is_not_confirmed(
 
 @pytest.fixture
 def cli_faults(settings_lambda: SettingsLambda, monkeypatch: pytest.MonkeyPatch) -> FaultLayer:
-    """The fault layer on the CLI's own sessions, outside any Cycle (``cycles=[None]``)."""
+    """The fault layer on the CLI's own sessions: its rules apply with ``cycles=[0]``."""
     layer, made = FaultLayer(), boto3.Session
+    layer.cycle = 0
 
     def session(*args: Any, **kwargs: Any) -> Any:
         new = made(*args, **kwargs)
@@ -663,7 +664,7 @@ def test_status_says_nothing_of_a_confirmed_alert_email(world: World, cli_faults
         for s in page["Subscriptions"]:
             s["SubscriptionArn"] = f"{world.topic_arn}:0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b"
 
-    cli_faults.edit_response("ListSubscriptionsByTopic", confirmed, cycles=[None])
+    cli_faults.edit_response("ListSubscriptionsByTopic", confirmed, cycles=[0])
 
     shown = alertx("status")
 
@@ -674,7 +675,7 @@ def test_status_says_nothing_of_a_confirmed_alert_email(world: World, cli_faults
 def test_status_says_unknown_and_goes_on_when_the_subscriptions_cannot_be_read(
     world: World, cli_faults: FaultLayer
 ) -> None:
-    cli_faults.error("ListSubscriptionsByTopic", "AuthorizationError", cycles=[None])
+    cli_faults.error("ListSubscriptionsByTopic", "AuthorizationError", cycles=[0])
 
     shown = alertx("status")
     raw = alertx("status", "--json")
