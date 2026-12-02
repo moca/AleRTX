@@ -97,7 +97,7 @@ Example: {"team": "ml-platform", "cost-center": "1234"}. Use {} for none. Select
 Extra tags (JSON) [{}]:
 ```
 
-With `--yes`, or for a value you give as a flag, it prints no explanation.
+With `--yes`, for a value you give as a flag, or when its standard input is not a terminal (piped answers), it prints no explanation.
 
 Next, it prints the settings as JSON, shows the Terraform plan, and asks `Apply this plan?`. Until you answer yes, it changes only its [state bucket](#the-state-bucket) and the stack record in it. If the plan deletes or replaces anything, you must type `yes` in full. At the end, it prints:
 

@@ -13,6 +13,8 @@ from botocore.exceptions import UnknownRegionError
 
 from alertx.validation import stack_tag_errors
 
+from . import questions
+
 DEFAULTS: dict[str, Any] = dict(
     probe_frequency_minutes=5,
     notify_cooldown_minutes=30,
@@ -94,7 +96,7 @@ HELP = dict(
         f"Example: {EXTRA_TAGS_EXAMPLE}. Use {{}} for none. Select workloads on Hold tags, never on these.",
     ],
 )
-"""The lines an interactive prompt prints just above itself: never with --yes or a flag."""
+"""The lines a prompt prints just above itself on a terminal: never with --yes, a flag or piped answers."""
 
 
 def validate_location(key: str, value: str) -> None:
@@ -133,7 +135,8 @@ def answer(key: str, flag: Any, default: Any, yes: bool) -> Any:
         return default
     if isinstance(default, dict):
         default = json.dumps(default)
-    click.echo("\n".join(HELP[key]))
+    if questions.interactive():
+        click.echo("\n".join(HELP[key]))
     return click.prompt(
         LABELS[key],
         default=default,

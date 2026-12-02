@@ -15,7 +15,7 @@ from click.testing import CliRunner
 from emulator import Emulator
 
 from alertx.cli import bucket as storage
-from alertx.cli import main
+from alertx.cli import main, questions
 from alertx.cli import terraform
 from alertx.cli.settings import EXTRA_TAGS_EXAMPLE, HELP, LABELS, collect, extra_tags_errors, validate_location
 from alertx.cli.stacks import records
@@ -1072,8 +1072,14 @@ def test_a_second_machine_with_no_default_region_finds_the_region_in_the_chosen_
     assert local_record("alertx")["region"] == "eu-west-1"
 
 
+@pytest.fixture
+def terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Standard input is a terminal, as CliRunner's never is."""
+    monkeypatch.setattr(questions, "interactive", lambda: True)
+
+
 def test_an_interactive_deploy_explains_each_question_once_just_above_it(
-    emulator: Emulator, log: Path
+    emulator: Emulator, log: Path, terminal: None
 ) -> None:
     answers = ["", "", "yes", "owner@example.org", "", "", "", "", "", "yes"]
     result = CliRunner().invoke(main, ["deploy"], input="\n".join(answers) + "\n")
@@ -1085,7 +1091,7 @@ def test_an_interactive_deploy_explains_each_question_once_just_above_it(
         assert "\n".join(lines) + "\n" + label in result.output, (key, result.output)
 
 
-def test_yes_and_flag_given_values_print_no_help(emulator: Emulator, log: Path) -> None:
+def test_yes_and_flag_given_values_print_no_help(emulator: Emulator, log: Path, terminal: None) -> None:
     result = CliRunner().invoke(main, ["deploy", "--yes", "--alert-email", "ops@example.org"])
     assert result.exit_code == 0, result.output
     assert not [line for lines in HELP.values() for line in lines if line in result.output]
@@ -1097,6 +1103,15 @@ def test_yes_and_flag_given_values_print_no_help(emulator: Emulator, log: Path) 
     for key in ("name", "home_region", "alert_email"):
         assert HELP[key][0] not in result.output
     assert HELP["probe_frequency_minutes"][0] in result.output
+
+
+def test_piped_answers_get_the_same_questions_and_no_help(emulator: Emulator, log: Path) -> None:
+    answers = ["", "", "yes", "owner@example.org", "", "", "", "", "", "yes"]
+    result = CliRunner().invoke(main, ["deploy"], input="\n".join(answers) + "\n")
+
+    assert result.exit_code == 0, result.output
+    assert all(f"{label}" in result.output for label in LABELS.values()), result.output
+    assert not [line for lines in HELP.values() for line in lines if line in result.output]
 
 
 def test_the_extra_tags_example_in_the_help_is_tags_deploy_accepts() -> None:
