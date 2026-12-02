@@ -114,7 +114,7 @@ def main() -> None:
             function_name="cycle",
             config_table_name="config",
             state_table_name="state",
-            alert_topic_arn="topic",
+            alert_topic_arn=os.environ.get("FAKE_TOPIC_ARN", "topic"),
             settings_function_name="settings",
             settings_alias_arn="arn:aws:lambda:us-east-1:000000000000:function:settings:live",
             secret="omit",

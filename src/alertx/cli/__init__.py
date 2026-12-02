@@ -12,7 +12,7 @@ import boto3
 import click
 from botocore.exceptions import BotoCoreError, ClientError
 
-from . import backup, bucket, stacks, terraform
+from . import alert_email, backup, bucket, stacks, terraform
 from .teardown import teardown_command
 from .holds import release, status
 from .requests import request
@@ -196,11 +196,33 @@ def _deploy(
             ).to_json()
             bucket.write(s3, storage, f"{name}/stack.json", record)
             stacks.save(record)
+    _check_alert_email(session, replace(stack, outputs=outputs), yes)
     click.echo(
         "Confirm the SNS email subscription: open the link in the email from AWS Notifications, then click "
         "Confirm subscription on the page; the page then says 'Subscription confirmed!'.\n"
         "run: alertx request add"
     )
+
+
+def _check_alert_email(session: Any, stack: stacks.Stack, yes: bool) -> None:
+    """After a successful apply: warn while the alert email is unconfirmed, as SNS drops the
+    Alerts sent to it meanwhile, and offer to send the confirmation again (not with --yes).
+    A failed read or resend is said, never raised: the apply succeeded."""
+    email = alert_email.read(session, stack)
+    if (line := email.line()) is None:
+        return
+    click.secho(line, bold=email.state == "pending")
+    if email.state != "pending" or yes:
+        return
+    if not click.confirm("Send the confirmation email again?", default=True):
+        return
+    for subscription in email.pending:
+        try:
+            alert_email.resend(session, stack, subscription)
+        except (BotoCoreError, ClientError) as exc:
+            click.echo(f"The confirmation email was not sent again: {exc}")
+            return
+    click.echo(f"Confirmation email sent again to {', '.join(s['Endpoint'] for s in email.pending)}.")
 
 
 main.add_command(request)

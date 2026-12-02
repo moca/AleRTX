@@ -74,6 +74,8 @@ REQUIRED = [
     ("resources", "get_role_policy", "iam:GetRolePolicy", f"{ROLE}/alertx-settings"),
     ("resources", "get_topic_attributes", "sns:GetTopicAttributes", TOPIC),
     ("resources", "list_subscriptions_by_topic", "sns:ListSubscriptionsByTopic", TOPIC),
+    ("alert_email", "list_subscriptions_by_topic", "sns:ListSubscriptionsByTopic", TOPIC),
+    ("alert_email", "subscribe", "sns:Subscribe", TOPIC),
     ("resources", "describe_log_groups", "logs:DescribeLogGroups", "*"),
     ("resources", "describe_alarms", "cloudwatch:DescribeAlarms", "*"),
     ("teardown", "describe_regions", "ec2:DescribeRegions", "*"),

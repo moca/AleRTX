@@ -95,6 +95,8 @@ Confirm the SNS email subscription: open the link in the email from AWS Notifica
 run: alertx request add
 ```
 
+Before that, if the alert email is still not confirmed, it prints the warning that `alertx status` shows. It then asks `Send the confirmation email again? [Y/n]`, and on yes it subscribes the same email to the topic again (`sns:Subscribe`), so AWS sends a new confirmation email. With `--yes`, it prints the warning only. AWS drops every Alert until you confirm.
+
 You approve the identity and the Terraform plan. After that, hold Requests create billed Holds without asking you. The settings Lambda is the stack's function that saves Requests. Anyone whose login has permission to invoke it can add a hold Request, and so create billed Holds ([safety.md](safety.md#an-operator-policy)).
 
 A second stack in the same account needs a different stack name.

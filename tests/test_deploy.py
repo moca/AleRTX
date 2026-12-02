@@ -990,3 +990,79 @@ def test_a_deploy_whose_bucket_name_s3_keeps_releasing_creates_nothing(
     assert not boto3.client("s3").list_buckets()["Buckets"]
     assert not log.exists() or "plan " not in log.read_text()
     assert not records()
+
+
+def pending_alert_email(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The stack's topic with an unconfirmed email subscription, as an earlier apply left it,
+    named by the fake apply's output; and the Subscribe calls the CLI makes from now on."""
+    sns = boto3.client("sns")
+    topic = sns.create_topic(Name="alertx-alerts")["TopicArn"]
+    sns.subscribe(TopicArn=topic, Protocol="email", Endpoint="ops@example.org")
+    monkeypatch.setenv("FAKE_TOPIC_ARN", topic)
+    subscribes: list[dict[str, Any]] = []
+    made = boto3.Session
+
+    def session(*args: Any, **kwargs: Any) -> Any:
+        new = made(*args, **kwargs)
+        new.events.register("provide-client-params.sns.Subscribe", lambda params, **_: subscribes.append(dict(params)))
+        return new
+
+    monkeypatch.setattr(boto3, "Session", session)
+    return subscribes
+
+
+UNCONFIRMED = ("Alert email: not confirmed. Alerts are not delivered until you click Confirm subscription "
+               "in the email from AWS Notifications. To send it again: alertx deploy")
+
+
+def test_an_interactive_deploy_offers_to_send_the_confirmation_again_and_yes_subscribes_once(
+    log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    subscribes = pending_alert_email(monkeypatch)
+    answers = ["", "", "y", *[""] * 5, "y", "Y"]  # name, region, identity, settings, apply, resend
+
+    result = CliRunner().invoke(main, ["deploy", "--alert-email", "ops@example.org"], input="\n".join(answers) + "\n")
+
+    assert result.exit_code == 0, result.output
+    assert UNCONFIRMED + "\n" in result.output
+    assert "Send the confirmation email again? [Y/n]: Y\n" in result.output
+    assert [(s["Protocol"], s["Endpoint"]) for s in subscribes] == [("email", "ops@example.org")]
+    assert subscribes[0]["TopicArn"].endswith(":alertx-alerts")
+
+
+def test_deploy_with_yes_warns_of_an_unconfirmed_alert_email_and_sends_nothing(
+    log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    subscribes = pending_alert_email(monkeypatch)
+
+    result = CliRunner().invoke(main, ["deploy", "--yes", "--alert-email", "ops@example.org"])
+
+    assert result.exit_code == 0, result.output
+    assert UNCONFIRMED + "\n" in result.output
+    assert "Send the confirmation email again?" not in result.output
+    assert subscribes == []
+
+
+def test_an_interactive_deploy_declined_sends_nothing(log: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    subscribes = pending_alert_email(monkeypatch)
+    answers = ["", "", "y", *[""] * 5, "y", "n"]
+
+    result = CliRunner().invoke(main, ["deploy", "--alert-email", "ops@example.org"], input="\n".join(answers) + "\n")
+
+    assert result.exit_code == 0, result.output
+    assert subscribes == []
+
+
+def test_deploy_says_nothing_of_a_confirmed_alert_email(log: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sns = boto3.client("sns")
+    topic = sns.create_topic(Name="alertx-alerts")["TopicArn"]
+    monkeypatch.setenv("FAKE_TOPIC_ARN", topic)
+    sqs = boto3.client("sqs")
+    queue = sqs.get_queue_attributes(QueueUrl=sqs.create_queue(QueueName="confirmed")["QueueUrl"],
+                                     AttributeNames=["QueueArn"])["Attributes"]["QueueArn"]
+    sns.subscribe(TopicArn=topic, Protocol="sqs", Endpoint=queue)  # confirmed at once: no email
+
+    result = CliRunner().invoke(main, ["deploy", "--yes", "--alert-email", "ops@example.org"])
+
+    assert result.exit_code == 0, result.output
+    assert "Alert email" not in result.output

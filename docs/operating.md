@@ -78,15 +78,16 @@ Removing a hold Request does not end its Hold. See [Releasing a Hold](#releasing
 
 `alertx status` shows the stack on one screen. It is read-only. It shows each Request with the last Probe of each Candidate, the active Holds, the pending work and the free vCPU quota. Pending work is what AleRTX must still finish, such as an Alert not yet sent.
 
-This example has two Requests: a hold Request `training` that has its Hold, and a Notify Request that AleRTX has not probed yet. The IDs and numbers are examples.
+This example has two Requests: a hold Request `training` that has its Hold, and a Notify Request that AleRTX has not probed yet. The alert email is not confirmed yet. The IDs and numbers are examples.
 
 ```text
 Stack alertx: account 123456789012, us-east-1, Probe every 5 min, last Probe 2026-11-28T19:26:00+00:00
+Alert email: not confirmed. Alerts are not delivered until you click Confirm subscription in the email from AWS Notifications. To send it again: alertx deploy
 
 Requests:
   g6e-notify (notify, Request id 2): searching
     1. g6e-notify/g6e.xlarge@us-east-1: not probed yet
-  training (hold, Request id 1): holding cr-0123456789abcdef0 until 2026-11-29T03:26:00+00:00
+  training (hold, Request id 1): finished, Hold cr-0123456789abcdef0 active (billed until 2026-11-29T03:26:00+00:00)
     1. training/g4dn.xlarge@us-east-1: available at 2026-11-28T19:26:00+00:00
 
 Holds:
@@ -97,6 +98,14 @@ No pending work.
 Free On-Demand vCPU quota:
   us-east-1 Running On-Demand G and VT instances (RunningOnDemandGAndVTInstances): 60 of 64 free
 ```
+
+A hold Request is finished when it gets its Hold: AleRTX does not search for it again. Its line says whether the Hold still bills:
+
+- `finished, Hold cr-… active (billed until <end>)`: the Hold has an end, in UTC.
+- `finished, Hold cr-… active (open-ended: billed until you run alertx release <name>)`: the Hold has no end, so AWS bills it until you release it.
+- `finished, Hold ended`: the Hold is no longer billed.
+
+The `Alert email` line appears only when there is something to say. `not confirmed` means that AWS drops every Alert until you confirm the subscription. The link in the email lasts about 2 to 3 days. `alertx deploy` offers to send it again. `Alert email: unknown (<reason>)` means that the CLI could not read the subscriptions, for example without `sns:ListSubscriptionsByTopic`. The rest of the status is shown in both cases.
 
 ## `alertx request ls`
 
